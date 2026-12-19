@@ -1,0 +1,36 @@
+# Stabschef 规则表示例。首次激活时会被复制到 <workspace>/.stabschef/router.yaml，
+# 之后你只需要改那一份（不用改仓库里的这个示例）。
+#
+# 路由原则：规则为主。命中关键词最多的规则胜出；没命中任何规则才落到 default_tier。
+# 模型槽位（economy / flagship）和每档的强度策略在 tiers/tiers.yaml 与 .stabschef/local.yaml 里。
+version: 1
+
+default_tier: tat
+
+budget:
+  # 仅供参考的估算对照值：计划里会把“固定开销 + 任务量粗估”加起来与它比较并提示，
+  # 不会据此阻断执行（没有“超预算就停”的规则）。
+  per_run_tokens: 200000
+  # 单个子任务任务量的默认粗估参考值。
+  per_task_tokens: 60000
+
+rules:
+  - id: pure_text
+    when: [翻译, 改写, 润色, 校对, 分类, 抽取, 提取, 总结, 摘要, 提炼, 起标题, 起名, 扩写]
+    tier: vernunft
+
+  - id: read_only
+    when: [定位, 查找, 查看, 阅读, 分析代码, 解释代码, 复核, 审查, review, 调研, 读一下]
+    tier: anschauung
+
+  - id: coding
+    when: [修改, 实现, 修复, 写代码, 编写, 重构, 测试, 运行, 调试, fix, implement, refactor, test]
+    tier: tat
+
+  - id: general
+    when: [联网, 搜索网页, 抓取网页, 查资料, 加载技能, skill, 多步骤, 网页]
+    tier: technik
+
+  - id: heavy
+    when: [OpenMotion, 视频制作, 制作视频, 剪映, 剪辑, 桌面, 截图, 点击, GUI, 浏览器自动化, 操作软件]
+    tier: dasein

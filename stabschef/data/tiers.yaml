@@ -1,0 +1,75 @@
+# Stabschef 五档定义 —— 与模型无关，只描述“给什么工具、用哪个模型槽位、要多高强度”。
+# 真实模型由首次计划预览时用户选定，写进各工作区的 .stabschef/local.yaml。
+#
+# effort 的相对含义（适配器按所选模型实际支持的强度档换算）：
+#   highest = 该模型支持的最高档
+#   middle  = 该模型支持的中间档（只有两档时取低档；只有一档时用唯一档）
+#
+# baseline_tokens 是各档子会话“开口前的固定开场开销”参考值（不是任务消耗）：
+# 在 OpenCode 参考宿主、默认双 MCP 环境下实测，只作规划估算；换宿主 / 换 MCP 后
+# 固定开销会变（例如 Codex CLI 实测约 1.67 万输入 token），不要当成通用真值。
+version: 1
+
+slots:
+  economy:
+    label: 经济模型
+    description: 前三档使用的便宜模型；每档都取该模型的最高强度档。
+  flagship:
+    label: 旗舰模型
+    description: 后两档使用的贵模型；Technik 取中间档，Dasein 拉满。
+
+tiers:
+  vernunft:
+    order: 1
+    title: 理性
+    english: Pure thought
+    description: 纯脑力档：不调用任何工具，只做翻译、改写、分类、抽取、总结、出主意。
+    tools: []
+    mcp: none
+    model_slot: economy
+    effort: highest
+    baseline_tokens: 160
+
+  anschauung:
+    order: 2
+    title: 直观
+    english: Contemplation
+    description: 只读档：能读文件、搜文件、列目录，不能改也不能跑命令。
+    tools: [read, glob, grep]
+    mcp: bound
+    model_slot: economy
+    effort: highest
+    baseline_tokens: 1143
+
+  tat:
+    order: 3
+    title: 行动
+    english: Action
+    description: 动手档：读写文件、执行命令、跑测试，但不联网、不加载技能、不用 MCP、不再派子代理。
+    tools: [read, glob, grep, edit, write, shell]
+    mcp: bound
+    model_slot: economy
+    effort: highest
+    baseline_tokens: 2090
+
+  technik:
+    order: 4
+    title: 技艺
+    english: Craft
+    description: 通用档：保留宿主内置工具（联网、技能、提问等），但不加载任何 MCP。
+    tools: builtin
+    mcp: bound
+    model_slot: flagship
+    effort: middle
+    baseline_tokens: 7815
+
+  dasein:
+    order: 5
+    title: 此在
+    english: Being-in-the-world
+    description: 全量档：宿主里按分档绑定的全部 MCP 与全部内置工具都在手，用来处理重活。
+    tools: all
+    mcp: bound
+    model_slot: flagship
+    effort: highest
+    baseline_tokens: 32582
