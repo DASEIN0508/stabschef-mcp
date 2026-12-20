@@ -28,6 +28,8 @@ from stabschef.ledger import write_ledger
 from stabschef.service import StabschefService, compose_plan
 from stabschef.util import atomic_write_text, now_iso, short_hash
 
+from uuid import uuid4
+from stabschef.storage import serialized
 from . import claude_code, codex, dsh, opencode
 from .base import CommandSpec
 
@@ -136,7 +138,7 @@ def _run_task(*, row, plan, host, adapter, local, workspace, run_dir, run_id, dr
     output_path.parent.mkdir(parents=True, exist_ok=True)
     task = dict(row)
     task["output_path"] = str(output_path)
-    prompt = build_task_prompt(task=task, run_id=run_id, workspace=str(workspace), output_abs=str(output_path), context_paths=list(plan.get("context_paths") or []))
+    prompt = build_task_prompt(task=task, run_id=run_id, workspace=str(workspace), output_abs="" if row["tier"] in ("vernunft","anschauung") else str(output_path), context_paths=list(plan.get("context_paths") or []))
     atomic_write_text(prompt_path, prompt)
     tier_mcps = [name for name, tier in (local.get("mcp_bindings") or {}).items() if tier == row["tier"]]
     spec: CommandSpec = adapter.build_command(
@@ -196,17 +198,23 @@ def _run_task(*, row, plan, host, adapter, local, workspace, run_dir, run_id, dr
     return rec
 
 
+@serialized
 def run_plan(service: StabschefService, plan_id: str, dry_run: bool = False, adapter_override: Any = None) -> dict[str, Any]:
+    service._reload()
     plan = service.load_plan(plan_id)
+    if not dry_run and (plan.get("mode") != "external_cli" or adapter_override is not None):
+        raise ValueError("外部运行需独立配置 execution_mode 为 external_cli 后重新规划和批准")
+    if any(t["execution"] != "dispatch" for t in plan["tasks"]):
+        raise ValueError("外部运行仅支持纯 dispatch")
     if plan.get("status") != "approved":
         raise ValueError(f"计划 {plan_id} 当前状态是 {plan.get('status')}，请先用 plan_task / approve_plan")
     current = compose_plan(
         workspace=service.workspace, host=service.host, state=service.state, local=service.local,
         tiers_doc=service.tiers_doc, rules=service.rules, goal=plan.get("goal", ""),
         tasks=plan.get("task_inputs") or [], context_paths=plan.get("context_paths") or [],
-        budget_tokens_arg=plan.get("budget_tokens_arg"),
+        budget_tokens_arg=plan.get("budget_tokens_arg"), options=plan.get("options"), basis=plan.get("basis"),
     )
-    if current["fingerprint"] != plan.get("fingerprint"):
+    if current["fingerprint"] != plan.get("fingerprint") or any(current[k] != plan[k] for k in ("tasks","order","mode")):
         raise ValueError("计划批准后本地配置或规则被改动过；请重新 plan_task / approve_plan")
     host = service.host
     adapter = adapter_override or ADAPTERS.get(host)
@@ -217,9 +225,12 @@ def run_plan(service: StabschefService, plan_id: str, dry_run: bool = False, ada
         raise ValueError("以下任务还没解析出模型: " + ", ".join(unresolved))
 
     started_at = now_iso()
-    run_id = "run_" + time.strftime("%Y%m%dT%H%M%S", time.gmtime()) + "_" + short_hash(plan_id + started_at, 6)
+    run_id = "run_" + uuid4().hex
     run_dir = runs_dir(service.workspace) / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
+    if not dry_run:
+        plan.update(status="running", run_id=run_id)
+        service._save_plan(plan)
     local = service.local
     timeout_s = 1800.0
     try:

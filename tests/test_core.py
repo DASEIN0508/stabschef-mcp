@@ -151,10 +151,10 @@ class TestPlanFlow(BaseTmp):
         self.assertIn("openmotion", card)
         self.assertIn("docs-search", card)
         rows = {r["id"]: r for r in plan["tasks"]}
-        self.assertEqual(rows["T1"]["model"], "flash")
+        self.assertEqual(rows["T1"]["model"], "主对话（未指定）")
         self.assertEqual(rows["T2"]["effort"], "max")
-        self.assertEqual(rows["T3"]["effort"], "max")
-        self.assertEqual(rows["T4"]["effort"], "high")
+        self.assertIsNone(rows["T3"]["effort"])
+        self.assertIsNone(rows["T4"]["effort"])
         with self.assertRaises(ValueError):
             svc.execute_plan(plan["plan_id"])
 
@@ -174,15 +174,19 @@ class TestPlanFlow(BaseTmp):
         self.assertEqual(run["mode"], "native")
         self.assertTrue(Path(run["report_path"]).exists())
         self.assertTrue(Path(run["ledger_path"]).exists())
-        self.assertEqual([t["status"] for t in run["tasks"] if t["id"] == "T1"], ["manual"])
-        order = run["orders"][0]
-        self.assertEqual(len(run["orders"]), 1)
+        self.assertEqual([t["status"] for t in run["tasks"] if t["id"] == "T1"], ["issued"])
+        self.assertEqual([o["task_id"] for o in run["ready_orders"]], ["T1","T3","T4"])
+        for tid in ("T3", "T4", "T1"):
+            run = svc.record_task_result(approved["plan_id"], tid, "succeeded", summary="主对话完成")
+        order = run["ready_orders"][0]
+        self.assertEqual(len(run["ready_orders"]), 1)
+        Path(order["output_abs"]).write_text("OK", encoding="utf-8")
         self.assertEqual(order["task_id"], "T2")
         self.assertEqual(order["tool"], "subagent")
         self.assertEqual(order["params"]["agent"], "tat")
         self.assertEqual(order["params"]["model"], "flash#max")
         self.assertIn("子任务 T2", order["params"]["prompt"])
-        self.assertIn("prompts/T2.md", run["tasks"][1]["prompt_file"])
+        self.assertIn("prompts/T2.md", next(t["prompt_file"] for t in run["tasks"] if t["id"]=="T2"))
         self.assertEqual(svc.load_plan(approved["plan_id"])["status"], "running")
 
         run2 = svc.record_task_result(
@@ -243,7 +247,8 @@ class TestPlanFlow(BaseTmp):
         with self.assertRaises(ValueError):
             svc.approve_plan(p3["plan_id"])
         p3b = svc.approve_plan(p3["plan_id"], mcp_bindings={"new-niche-mcp": "tat"})
-        self.assertEqual(p3b["status"], "approved")
+        self.assertEqual(p3b["status"], "pending")
+        self.assertEqual(svc.approve_plan(p3b["plan_id"])["status"], "approved")
 
     def test_budget_estimate_is_informational_only(self) -> None:
         self._mcp_file()
@@ -255,6 +260,10 @@ class TestPlanFlow(BaseTmp):
         ap = svc.approve_plan(plan["plan_id"], accept_recommendations=True, budget_tokens=1000)
         self.assertTrue(ap["budget"]["over_budget"])
         self.assertTrue(any("超过参考值" in w for w in ap["warnings"]))
+        self.assertEqual(ap["status"], "pending")
+        with self.assertRaises(ValueError):
+            svc.execute_plan(ap["plan_id"])
+        ap = svc.approve_plan(ap["plan_id"])
         run = svc.execute_plan(ap["plan_id"])  # must NOT be blocked by the estimate
         self.assertEqual(run["state"], "running")
         self.assertEqual(len(run["orders"]), 1)
@@ -271,6 +280,10 @@ class TestPlanFlow(BaseTmp):
         svc = StabschefService(workspace=self.ws, host="minimax-code")
         plan = svc.plan_task("回复 OK 测试", tasks=[{"id": "T1", "title": "回复 OK", "tier": "vernunft", "execution": "dispatch"}])
         ap = svc.approve_plan(plan["plan_id"], accept_recommendations=True, model_slots={"economy": "minimax/DeepSeek-Flash", "flagship": "minimax/DeepSeek-Flash"})
+        self.assertEqual(ap["status"], "pending")
+        with self.assertRaises(ValueError):
+            svc.execute_plan(ap["plan_id"])
+        ap = svc.approve_plan(ap["plan_id"])
         run = svc.execute_plan(ap["plan_id"])
         notes = run["orders"][0]["notes"]
         self.assertTrue(any(x.startswith("宿主限制：") for x in notes))
@@ -295,7 +308,7 @@ class TestPlanFlow(BaseTmp):
         # T3 succeeds independently
         run = svc.record_task_result(ap["plan_id"], "T3", "succeeded", summary="定位完成", session_id="ses_t3")
         self.assertEqual(run["state"], "running")
-        self.assertEqual([o["task_id"] for o in run["ready_orders"]], ["T1"])
+        self.assertEqual(run["ready_orders"], [])  # T1 already issued
         # T1 fails -> T2 auto-blocked -> run becomes partial (not all succeeded)
         run = svc.record_task_result(ap["plan_id"], "T1", "failed", error="模型超时")
         statuses = {t["id"]: t["status"] for t in run["tasks"]}
@@ -319,7 +332,7 @@ class TestPlanFlow(BaseTmp):
             "输出路径",
             tasks=[
                 {"id": "T1", "title": "修复 bug 并跑测试", "tier": "tat", "execution": "dispatch", "output": "reports/custom.md"},
-                {"id": "T2", "title": "翻译并改写总结", "tier": "vernunft", "execution": "dispatch", "output": "../../evil.md"},
+                {"id": "T2", "title": "写入总结", "tier": "tat", "execution": "dispatch", "output": "../../evil.md"},
             ],
         )
         self.assertEqual(safe_output_rel("../../evil.md", "T2"), "outputs/T2.md")
@@ -467,6 +480,8 @@ class TestMcpProtocol(BaseTmp):
         ex_text = executed["result"]["content"][0]["text"]
         self.assertIn("subagent", ex_text)
         self.assertIn("record_task_result", ex_text)
+        output = executed["result"]["structuredContent"]["ready_orders"][0]["output_abs"]
+        Path(output).write_text("OK", encoding="utf-8")
         recorded = srv.handle_message(
             {
                 "jsonrpc": "2.0",

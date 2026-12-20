@@ -1,6 +1,6 @@
 ---
 name: anschauung
-description: Stabschef 第 2 档 · 只读 · read/glob/grep（约 927 估算 / 1,143 实测 token 固定开销）
+description: Stabschef 第 2 档 · 只读 · read/glob/grep（OpenCode 参考开场 1,143 Token）
 mode: all
 permissions:
   - action: "*"

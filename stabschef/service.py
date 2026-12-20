@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import copy
+import os
+from uuid import uuid4
+from .storage import check_id, checked_path, locked, serialized
+from .adapters.base import safe_output_rel
 from pathlib import Path
 from typing import Any
 
-from . import __version__
+from . import __version__, planning
+from .preview import write_preview
 from .adapters import adapter_ids, get_adapter
 from .catalog import detect_catalog, find_catalog_entry, suggest_slots
 from .host_limits import host_limitations
@@ -54,9 +59,10 @@ def _normalize_task_inputs(tasks: list[dict[str, Any]] | None, goal: str, rules:
         if not title:
             raise ValueError(f"第 {idx + 1} 个子任务缺少 title（要做什么）")
         tid = str(t.get("id") or f"T{idx + 1}").strip()
-        if tid in ids:
+        check_id(tid)
+        if tid.casefold() in ids:
             raise ValueError(f"子任务编号重复: {tid}")
-        ids.add(tid)
+        ids.add(tid.casefold())
         detail = str(t.get("detail") or "")
         tier_raw = t.get("tier")
         tier_explicit: str | None = None
@@ -72,15 +78,15 @@ def _normalize_task_inputs(tasks: list[dict[str, Any]] | None, goal: str, rules:
         if execution is None:
             execution = "dispatch" if bool(t.get("split")) else "main"
         execution = str(execution).strip().lower()
-        if execution not in ("main", "dispatch"):
-            raise ValueError(f"{tid} 的 execution 只能是 main 或 dispatch")
-        try:
-            est = int(t.get("estimated_task_tokens", DEFAULT_ESTIMATED_TASK_TOKENS))
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"{tid} 的 estimated_task_tokens 必须是整数") from exc
-        if est <= 0:
-            est = DEFAULT_ESTIMATED_TASK_TOKENS
+        if execution not in ("main", "dispatch", "local"):
+            raise ValueError(f"{tid} 的 execution 只能是 main、local 或 dispatch")
+        est = planning.integer(t.get("estimated_task_tokens", DEFAULT_ESTIMATED_TASK_TOKENS), "estimated_task_tokens", 1)
+        extra = planning.extras(t, execution)
         output = str(t.get("output") or t.get("output_path") or f"outputs/{tid}.md")
+        rel = safe_output_rel(output, tid)
+        if any((other["output"].casefold()+"/").startswith(rel.casefold()+"/")
+               or (rel.casefold()+"/").startswith(other["output"].casefold()+"/") for other in out):
+            raise ValueError(f"产出路径重复 {rel}")
         out.append(
             {
                 "id": tid,
@@ -90,8 +96,9 @@ def _normalize_task_inputs(tasks: list[dict[str, Any]] | None, goal: str, rules:
                 "tier": tier_explicit,
                 "depends_on": deps,
                 "execution": execution,
+                **extra,
                 "estimated_task_tokens": est,
-                "output": output,
+                "output": rel,
             }
         )
     # validate dependencies
@@ -220,7 +227,11 @@ def compose_plan(
     tasks: list[dict[str, Any]] | None,
     context_paths: list[str] | None,
     budget_tokens_arg: int | None,
+    options=None,
+    basis=None,
 ) -> dict[str, Any]:
+    opts = planning.options(options)
+    basis = planning.historical_basis(workspace) if basis is None else basis
     goal = str(goal or "").strip()
     if not goal:
         raise ValueError("goal 不能为空：请用一句话说明要完成什么")
@@ -267,12 +278,6 @@ def compose_plan(
             "output": t["output"],
             "warnings": list(res["warnings"]),
         }
-        if t["execution"] == "dispatch" and res["baseline_tokens"] > t["estimated_task_tokens"]:
-            row["warnings"].append(
-                f"拆出去可能不划算：本档固定开销约 {res['baseline_tokens']:,} token，大于任务预估 {t['estimated_task_tokens']:,} token；留在主对话做更省。"
-            )
-        if t["execution"] == "dispatch" and not res["resolved"]:
-            row["warnings"].append("模型槽位还没选定，批准前需要在五档模型选型里确认。")
         rows.append(row)
 
     order = [t["id"] for t in _order_tasks(rows)]
@@ -280,23 +285,19 @@ def compose_plan(
     # Budget
     rb = rules.get("budget") or {}
     lb = local.get("budget") or {}
-    if budget_tokens_arg is not None:
-        per_run = int(budget_tokens_arg)
-    elif lb.get("per_run_tokens"):
-        per_run = int(lb["per_run_tokens"])
-    else:
-        per_run = int(rb.get("per_run_tokens") or DEFAULT_PER_RUN_TOKENS)
-    per_task = int(rb.get("per_task_tokens") or DEFAULT_PER_TASK_TOKENS)
-    dispatch_rows = [r for r in rows if r["execution"] == "dispatch"]
-    fixed_total = sum(int(r["baseline_tokens"]) for r in dispatch_rows)
-    work_total = sum(int(r["estimated_task_tokens"]) for r in dispatch_rows)
-    est_total = fixed_total + work_total
-    over_budget = est_total > per_run
-    if over_budget:
-        warnings.append(f"估算合计约 {est_total:,} token，超过参考值 {per_run:,}（仅提示，不阻断执行）。")
-
-    # Selection blocks
-    models_needed = any(slot_status[s]["status"] != "chosen" for s in ("economy", "flagship"))
+    limit = budget_tokens_arg if budget_tokens_arg is not None else lb.get("per_run_tokens", rb.get("per_run_tokens", DEFAULT_PER_RUN_TOKENS))
+    per_run = planning.integer(limit, "per_run_tokens", 1)
+    per_task = planning.integer(lb.get("per_task_tokens", rb.get("per_task_tokens", DEFAULT_PER_TASK_TOKENS)), "per_task_tokens", 1)
+    budget = planning.compare(rows, normalized, effective, opts, host, basis, per_run, per_task)
+    planning.price_rows(rows, budget, local.get("pricing"))
+    if budget["over_budget"]:
+        warnings.append(f"超过参考值 {per_run:,} Token，仅提示，批准后仍可继续")
+    elif budget["with_reserve"] > per_run:
+        warnings.append("考虑预留后可能超过运行参考值")
+    if budget["exceeded_models"]:
+        warnings.append("模型预算超出参考值 " + ", ".join(budget["exceeded_models"]))
+    used = {r["slot"] for r in rows if r["execution"] == "dispatch"}
+    models_needed = any(slot_status[s]["status"] != "chosen" for s in used)
     servers = current_mcp_snapshot(state, host)
     bindings = local.get("mcp_bindings") or {}
     mcp_view: list[dict[str, Any]] = []
@@ -319,41 +320,48 @@ def compose_plan(
         )
     mcp_needed = any(m["status"] == "unassigned" for m in mcp_view)
 
+    for row in rows:
+        row["mcp"] = sorted(m["name"] for m in mcp_view
+                            if row["execution"] == "dispatch"
+                            and (m.get("binding") or m["suggested_tier"]) == row["tier"])
     # Fingerprint source excludes metadata / status.
+    if host == "codex" and used:
+        fork = local["adapters"].get("codex", {}).get("fork_turns", "all")
+        if fork not in ("all", "none"):
+            raise ValueError("请先设置有效的 fork_turns")
+        warnings.append(f"Codex 请求 fork_turns={fork}，请先确认宿主允许指定模型和强度。继承父历史会增加输入。")
+    if used and effective["economy"].get("model") and effective["economy"].get("model") == effective["flagship"].get("model"):
+        warnings.append("两个槽位使用同一模型，切换槽位未必改变资源消耗")
+    mode = local.get("execution_mode", "native")
+    if mode not in ("native","external_cli"):
+        raise ValueError("execution_mode 必须是 native 或 external_cli")
+    if mode == "external_cli" and any(r["execution"] != "dispatch" for r in rows):
+        raise ValueError("外部模式仅支持纯 dispatch 任务")
     fp_src = {
+        "mode":mode,
+        "version": __version__,
+        "workspace": str(workspace),
+        "adapters": local.get("adapters", {}),
+        "rules": rules,
+        "tiers": tiers_doc,
+        "servers": sorted((m["name"],m["source"],m["description"],m["suggested_tier"]) for m in mcp_view),
         "goal": goal,
         "host": host,
         "context_paths": context_paths,
-        "budget": {"per_run_tokens": per_run, "per_task_tokens": per_task},
+        "budget": budget,
+        "options": opts,
         "effective_slots": effective,
-        "tasks": [
-            {
-                k: r[k]
-                for k in (
-                    "id",
-                    "title",
-                    "detail",
-                    "acceptance",
-                    "tier",
-                    "model",
-                    "effort",
-                    "execution",
-                    "depends_on",
-                    "estimated_task_tokens",
-                    "output",
-                    "baseline_tokens",
-                )
-            }
-            for r in rows
-        ],
+        "tasks": rows,
+        "inputs": normalized,
         "mcp_bindings": {k: bindings.get(k) for k in sorted(bindings)},
         "mcp_unassigned": sorted(m["name"] for m in mcp_view if m.get("status") == "unassigned"),
     }
-    fp = short_hash(canonical_json(fp_src), 12)
+    fp = short_hash(canonical_json(fp_src), 64)
     plan = {
-        "version": 1,
+        "version": 2,
+        "mode":mode,
         "tool_version": __version__,
-        "plan_id": f"plan_{fp}",
+        "plan_id": f"plan_{uuid4().hex}",
         "fingerprint": fp,
         "status": "pending",
         "created_at": now_iso(),
@@ -386,14 +394,9 @@ def compose_plan(
             "model_slots": slot_status,
             "mcp_servers": mcp_view,
         },
-        "budget": {
-            "per_run_tokens": per_run,
-            "per_task_tokens": per_task,
-            "estimated_fixed_tokens": fixed_total,
-            "estimated_work_tokens": work_total,
-            "estimated_total_tokens": est_total,
-            "over_budget": over_budget,
-        },
+        "budget": budget,
+        "options": opts,
+        "basis": basis,
         "warnings": warnings,
         "budget_tokens_arg": budget_tokens_arg,
     }
@@ -417,22 +420,10 @@ def render_plan_card(plan: dict[str, Any], tiers_doc: dict[str, Any] | None = No
     status = plan.get("status", "pending")
     lines.append(f"## 计划 `{plan['plan_id']}`（{'等待批准' if status == 'pending' else status}）")
     lines.append("")
-    lines.append(f"**目标**：{plan.get('goal', '')}")
+    lines.append(f"**目标**　{planning.cell(plan.get('goal', ''))}")
     lines.append("")
-    lines.append("| 编号 | 子任务 | 档位 | 模型 / 强度 | 方式 | 固定开销 | 依赖 |")
-    lines.append("|---|---|---|---|---|---:|---|")
-    for r in plan.get("tasks", []):
-        tier_label = f"{r['tier']}（{r.get('tier_title', '')}）"
-        mode = "派子代理" if r.get("execution") == "dispatch" else "主对话自办"
-        deps = ", ".join(r.get("depends_on") or []) or "—"
-        lines.append(
-            f"| {r['id']} | {truncate(r['title'], 34)} | {tier_label} | {_short_model(r)} | {mode} | {int(r.get('baseline_tokens', 0)):,} | {deps} |"
-        )
-    lines.append("")
-    b = plan.get("budget", {})
-    lines.append(
-        f"参考估算：各档固定开销合计 {int(b.get('estimated_fixed_tokens', 0)):,} + 任务量粗估 {int(b.get('estimated_work_tokens', 0)):,} = **{int(b.get('estimated_total_tokens', 0)):,} token**（只看要派出去的行；固定开销取参考宿主 OpenCode 的实测值，换宿主会有出入；仅供参考，不据此阻断执行）"
-    )
+    lines.append("**执行方式**　" + ("原生宿主" if plan.get("mode") == "native" else "外部 CLI，将启动独立进程"))
+    lines.extend(planning.budget_lines(plan))
     all_warn: list[str] = list(plan.get("warnings") or [])
     for r in plan.get("tasks", []):
         for w in r.get("warnings") or []:
@@ -455,7 +446,7 @@ def render_plan_card(plan: dict[str, Any], tiers_doc: dict[str, Any] | None = No
             lines.append("- 没有探测到模型目录：请直接告诉我两个模型名——**经济槽**（给 Vernunft / Anschauung / Tat 用）和**旗舰槽**（给 Technik / Dasein 用）。")
         else:
             for key, label, usage in (
-                ("economy", "经济槽", "Vernunft / Anschauung / Tat（均取该模型的最高强度档）"),
+                ("economy", "经济槽", "Vernunft / Anschauung / Tat（均衡策略默认最高强度，逐项设置优先）"),
                 ("flagship", "旗舰槽", "Technik（中间档）、Dasein（最高强度档）"),
             ):
                 s = slots.get(key) or {}
@@ -480,7 +471,7 @@ def render_plan_card(plan: dict[str, Any], tiers_doc: dict[str, Any] | None = No
 
     if sel.get("mcp_needed"):
         lines.append("")
-        lines.append("### 已有 MCP 分档（首次请确认；未确认前不会启用）")
+        lines.append("### 已有 MCP 分档（调度建议，工具权限由宿主控制）")
         for m in sel.get("mcp_servers") or []:
             if m.get("status") != "unassigned":
                 continue
@@ -495,6 +486,8 @@ def render_plan_card(plan: dict[str, Any], tiers_doc: dict[str, Any] | None = No
         lines.append("> 还没开始执行：你批准之后才会派子代理。批准前主对话不调用 `approve_plan` / `execute_plan`。")
     elif status == "approved":
         lines.append("> 已批准，可以 `execute_plan`。")
+    if plan.get("preview_path"):
+        lines.append(f"预算报表 `{plan['preview_path']}`")
     return "\n".join(lines).strip() + "\n"
 
 
@@ -519,8 +512,9 @@ class StabschefService:
         self._explicit_host = host
         self.workspace = resolve_workspace(workspace)
         self.client_info = client_info
-        self.host = self._resolve_host()
-        self._reload()
+        with locked(self.workspace):
+            self.host = self._resolve_host()
+            self._reload()
 
     def _resolve_host(self) -> str:
         import os
@@ -551,16 +545,18 @@ class StabschefService:
     # -- plan storage ------------------------------------------------------
 
     def _plan_path(self, plan_id: str) -> Path:
-        safe = "".join(ch for ch in plan_id if ch.isalnum() or ch in ("_", "-"))
-        return plans_dir(self.workspace) / f"{safe}.json"
+        check_id(plan_id)
+        return checked_path(self.workspace, plans_dir(self.workspace) / f"{plan_id}.json")
 
     def load_plan(self, plan_id: str) -> dict[str, Any]:
         from .util import read_json
 
         p = self._plan_path(plan_id)
         plan = read_json(p, None)
-        if not isinstance(plan, dict):
+        if not isinstance(plan, dict) or plan.get("plan_id") != plan_id:
             raise ValueError(f"找不到计划 {plan_id}；请先调用 plan_task")
+        if plan.get("version") != 2:
+            raise ValueError("旧版计划仅供存档，请在新版本重新规划")
         return plan
 
     def _save_plan(self, plan: dict[str, Any]) -> dict[str, Any]:
@@ -568,15 +564,37 @@ class StabschefService:
 
         clean = {k: v for k, v in plan.items() if k != "card_markdown"}
         clean["updated_at"] = now_iso()
-        write_json(self._plan_path(clean["plan_id"]), clean)
+        path = self._plan_path(clean["plan_id"])
+        page = path.with_suffix(".html")
+        clean["preview_path"] = str(page)
+        write_json(path, clean)
+        write_preview(page, clean)
         self.state["last_plan_id"] = clean["plan_id"]
         save_state(self.workspace, self.state)
         return _with_card(clean)
 
     # -- status ------------------------------------------------------------
 
-    def status(self) -> dict[str, Any]:
+    @serialized
+    def status(self, plan_id=None) -> dict[str, Any]:
         self._reload()
+        if plan_id:
+            from .executor import load_run
+            plan = self.load_plan(plan_id)
+            view = {k: plan[k] for k in ("plan_id","status","host","goal")}
+            if plan.get("run_id") and plan.get("mode") == "native":
+                root, run = load_run(self, plan)
+                if run["state"] != "running" and plan["status"] == "running":
+                    plan.update(status=run["plan_status"], executed_at=run["finished_at"])
+                    self._save_plan(plan)
+                    view["status"] = plan["status"]
+                view.update({k:run[k] for k in ("run_id","state","counts","report_path","ledger_path","accounting")})
+                view["issued"] = [t["id"] for t in run["tasks"] if t["status"] == "issued"]
+                view["markdown"] = (f"{plan_id} · {view['status']} · 待回填 {view['issued']}。"
+                                    f"请核对宿主记录，禁止重复派单。台账 {view['ledger_path']}")
+            else:
+                view["markdown"] = render_plan_card(plan)
+            return view
         lines: list[str] = []
         host_label = {"codex": "Codex", "claude-code": "Claude Code", "dsh": "DeepSeek Harness (DSH)", "opencode": "OpenCode（参考宿主）", "minimax-code": "MiniMax Code"}.get(self.host, "未识别")
         lines.append(f"**Stabschef 状态** — 宿主：{host_label}；工作区：`{self.workspace}`")
@@ -661,6 +679,7 @@ class StabschefService:
         return {
             "host": self.host,
             "host_label": host_label,
+            "approval_mode": os.getenv("STABSCHEF_APPROVAL", "host"),
             "host_supported": self.host in adapter_ids(),
             "workspace": str(self.workspace),
             "state_dir": str(self.workspace / ".stabschef"),
@@ -680,12 +699,14 @@ class StabschefService:
 
     # -- plan / revise / approve ------------------------------------------
 
+    @serialized
     def plan_task(
         self,
         goal: str,
         tasks: list[dict[str, Any]] | None = None,
         context_paths: list[str] | None = None,
         budget_tokens: int | None = None,
+        options: dict | None = None,
     ) -> dict[str, Any]:
         self._reload()
         plan = compose_plan(
@@ -699,9 +720,11 @@ class StabschefService:
             tasks=tasks,
             context_paths=context_paths,
             budget_tokens_arg=budget_tokens,
+            options=options,
         )
         return self._save_plan(plan)
 
+    @serialized
     def revise_plan(
         self,
         plan_id: str,
@@ -709,13 +732,26 @@ class StabschefService:
         tasks: list[dict[str, Any]] | None = None,
         context_paths: list[str] | None = None,
         budget_tokens: int | None = None,
+        options: dict | None = None,
+        changes: dict | None = None,
     ) -> dict[str, Any]:
         self._reload()
         old = self.load_plan(plan_id)
-        if old.get("status") == "executed":
-            raise ValueError("已执行的计划不能修改；请新建 plan_task")
+        if old.get("status") not in {"pending", "approved"}:
+            raise ValueError("只能修改待批或已批准且尚未运行的计划")
         new_goal = old.get("goal") if goal is None else goal
-        new_tasks = old.get("task_inputs") if tasks is None else tasks
+        new_tasks = copy.deepcopy(old.get("task_inputs")) if tasks is None else tasks
+        if changes:
+            if tasks is not None:
+                raise ValueError("tasks 全量替换与 changes 局部修改只能选一个")
+            lookup = {t["id"]: t for t in new_tasks}
+            for tid, patch in changes.items():
+                if tid not in lookup or not isinstance(patch, dict) or set(patch) - (set(lookup[tid]) | planning.EXTRAS) or "id" in patch:
+                    raise ValueError(f"无效单步修改 {tid}")
+                lookup[tid].update(patch)
+                if "estimated_task_tokens" in patch and not {"input_tokens", "output_tokens"} & patch.keys():
+                    for field in ("input_tokens","output_tokens","cached_tokens","reasoning_tokens"):
+                        lookup[tid].pop(field, None)
         new_ctx = old.get("context_paths") if context_paths is None else context_paths
         new_budget_arg = old.get("budget_tokens_arg") if budget_tokens is None else budget_tokens
         new_plan = compose_plan(
@@ -729,15 +765,15 @@ class StabschefService:
             tasks=new_tasks,
             context_paths=new_ctx or [],
             budget_tokens_arg=new_budget_arg,
+            options={**old.get("options", {}), **(options or {})},
         )
         old["status"] = "superseded"
         old["superseded_by"] = new_plan["plan_id"]
         old["updated_at"] = now_iso()
-        from .util import write_json
-
-        write_json(self._plan_path(old["plan_id"]), {k: v for k, v in old.items() if k != "card_markdown"})
+        self._save_plan(old)
         return self._save_plan(new_plan)
 
+    @serialized
     def approve_plan(
         self,
         plan_id: str,
@@ -768,11 +804,14 @@ class StabschefService:
             tasks=old.get("task_inputs") or [],
             context_paths=old.get("context_paths") or [],
             budget_tokens_arg=old.get("budget_tokens_arg"),
+            options=old.get("options"), basis=old.get("basis"),
         )
-        if current["fingerprint"] != old.get("fingerprint"):
-            raise ValueError("计划内容或本地配置在预览后发生变化，计划已过期；请用 revise_plan 重新生成后再批准")
-        if old.get("status") == "approved" and not (model_slots or mcp_bindings or accept_recommendations or budget_tokens is not None):
-            return old
+        if current["fingerprint"] != old.get("fingerprint") or current["tasks"] != old["tasks"] or current["budget"] != old["budget"]:
+            raise ValueError("计划内容或本地配置在预览后发生变化，请用 revise_plan 重新生成后再批准")
+        if old.get("status") == "approved" and (model_slots or mcp_bindings or budget_tokens is not None):
+            raise ValueError("已批准的计划只能通过 revise_plan 修改")
+        if old.get("status") == "approved":
+            return _with_card(old)
 
         local_new = copy.deepcopy(self.local)
         catalog = _state_catalog(self.state, self.host)
@@ -798,7 +837,7 @@ class StabschefService:
                     ent = {"model": sug["model"], "variants": list(sug.get("variants") or [])}
             if ent and ent.get("model"):
                 new_slots[s] = {"model": ent["model"], "variants": list(ent.get("variants") or [])}
-        missing = [s for s in ("economy", "flagship") if s not in new_slots]
+        missing = [s for s in sorted({t["slot"] for t in old["tasks"] if t["execution"] == "dispatch"}) if s not in new_slots]
         if missing:
             hint = "；当前没有模型目录推荐，请在 model_slots 里明确给出模型名" if not suggestions else ""
             raise ValueError(f"模型槽位还没定: {', '.join(missing)}{hint}。请告诉我经济槽和旗舰槽各用什么模型")
@@ -809,6 +848,8 @@ class StabschefService:
         names = [s.get("name") for s in servers if s.get("name")]
         bindings_new = dict(local_new.get("mcp_bindings") or {})
         for name, tier in (mcp_bindings or {}).items():
+            if name not in names:
+                raise ValueError(f"未发现 MCP {name}，请先核对当前目录")
             bindings_new[str(name)] = validate_binding(tier)
         if accept_recommendations:
             for srv in servers:
@@ -823,9 +864,6 @@ class StabschefService:
             )
         local_new["mcp_bindings"] = bindings_new
 
-        if budget_tokens is not None:
-            local_new.setdefault("budget", {})["per_run_tokens"] = int(budget_tokens)
-
         # Compose the candidate with new choices.
         candidate = compose_plan(
             workspace=self.workspace,
@@ -838,42 +876,54 @@ class StabschefService:
             tasks=old.get("task_inputs") or [],
             context_paths=old.get("context_paths") or [],
             budget_tokens_arg=budget_tokens if budget_tokens is not None else old.get("budget_tokens_arg"),
+            options=old.get("options"), basis=old.get("basis"),
         )
         # All tiers must now be resolvable.
-        unresolved = sorted({r["tier"] for r in candidate["tasks"] if not r.get("resolved")})
+        unresolved = sorted({r["tier"] for r in candidate["tasks"] if not r.get("resolved") and r["execution"] == "dispatch"})
         if unresolved:
             raise ValueError("以下档位还没解析出模型: " + ", ".join(unresolved))
-        if candidate.get("selection", {}).get("models_needed"):
+        if candidate.get("selection", {}).get("models_needed") and any(t["execution"] == "dispatch" for t in old["tasks"]):
             # after approval local slots are chosen, so this should not happen
             raise ValueError("批准后模型槽位仍未落定，请检查所选模型名")
 
-        # Persist local + candidate plan as approved.
+        # A change in the actual work or priced preview needs its own confirmation.
+        changed = (candidate["budget"] != old["budget"] or candidate["tasks"] != old["tasks"]
+                   or any(bindings_new.get(m["name"]) != (m["binding"] or m["suggested_tier"])
+                          for m in old["selection"]["mcp_servers"]))
+        # Save explicit workspace preferences. No work is issued here.
         save_local(self.workspace, local_new)
         self.local = local_new
-        candidate["status"] = "approved"
+        candidate["status"] = "pending" if changed else "approved"
         candidate["approved_at"] = now_iso()
         candidate["approval"] = {
             "accept_recommendations": bool(accept_recommendations),
-            "model_slots": {s: new_slots[s]["model"] for s in ("economy", "flagship")},
+            "model_slots": {s: new_slots[s]["model"] for s in new_slots},
             "mcp_bindings": bindings_new,
         }
+        if changed:
+            candidate.pop("approved_at")
+            candidate.pop("approval")
+            candidate["warnings"].append("模型、预算或分档已变化，请复核新版后再次批准")
+        if candidate["fingerprint"] == old["fingerprint"]:
+            candidate["plan_id"] = old["plan_id"]
+            candidate["created_at"] = old["created_at"]
         if candidate["plan_id"] != old["plan_id"]:
             old["status"] = "superseded"
             old["superseded_by"] = candidate["plan_id"]
             old["updated_at"] = now_iso()
-            from .util import write_json
-
-            write_json(self._plan_path(old["plan_id"]), {k: v for k, v in old.items() if k != "card_markdown"})
+            self._save_plan(old)
         out = self._save_plan(candidate)
         return out
 
     # Native same-agent dispatch (implemented in executor.py)
+    @serialized
     def execute_plan(self, plan_id: str) -> dict[str, Any]:
         from .executor import execute_plan
 
         self._reload()
         return execute_plan(self, plan_id)
 
+    @serialized
     def record_task_result(
         self,
         plan_id: str,
@@ -886,6 +936,7 @@ class StabschefService:
         tokens: Any = None,
         cost: Any = None,
         error: str | None = None,
+        actual_model: str | None = None,
     ) -> dict[str, Any]:
         from .executor import record_task_result
 
@@ -901,4 +952,5 @@ class StabschefService:
             tokens=tokens,
             cost=cost,
             error=error,
+            actual_model=actual_model,
         )

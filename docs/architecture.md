@@ -1,132 +1,66 @@
-# Stabschef 架构与设计
+# v0.2.0 运行手册
 
-## 1. 定位
+## 规划与修改
 
-Stabschef（幕僚长 / Chief of Staff）是一个 **MCP 服务 + Skill**，不是聊天机器人，也不是模型：
+宿主负责自然语言拆解。MCP 在本地执行规则路由、估算、状态校验、文件统计和报告生成。所有步骤默认使用当前工作区。下面是一份可传给 plan_task 的 JSON，模型名仅作示意。
 
-- 它**不提供模型、不收模型差价**；它调度的是用户宿主里已经配置好的模型和工具。
-- **路线：同一个 Agent 里换模型。** 主对话和所有子任务都在同一个宿主 Agent 运行时里；只换模型、强度、提示词（以及宿主支持的档位工具白名单）。Stabschef **不启动外部 Agent CLI**（不调 `codex exec` / `dsh headless` / `claude -p` / `opencode run`）。
-- 它是一个**计划闸门**：`plan_task`（只读）→ 用户明确批准 → `approve_plan` → `execute_plan` → `record_task_result`。
-- 它是一个**分档器**：按任务难度把活分给五个档位，每档有模型槽位与相对强度。
-- 它是一个**记账员**：每次执行的 `ledger.json` + `report.html` 由脚本生成，不经过模型、不花 token。
-
-## 2. 五个档位
-
-定义在 [`tiers/tiers.yaml`](../tiers/tiers.yaml)（运行时用包内的同一份副本 `stabschef/data/tiers.yaml`）：
-
-| 顺序 | id | 中文 | 工具策略（OpenCode 白名单） | 模型槽位 | 相对强度 | OpenCode 参考固定开销 |
-|---:|---|---|---|---|---|---:|
-| 1 | `vernunft` | 理性 | 无工具 | economy | highest | 160 |
-| 2 | `anschauung` | 直观 | read / glob / grep | economy | highest | 约 927（实测 1,143） |
-| 3 | `tat` | 行动 | + edit / write / shell | economy | highest | 2,090 |
-| 4 | `technik` | 技艺 | 内置全部，不挂 MCP | flagship | middle | 7,815 |
-| 5 | `dasein` | 此在 | 全量 + 分给本档的 MCP | flagship | highest | 32,582 |
-
-参考数字来自 OpenCode 2.6.4 的 `/api/experimental/session/<id>/context/usage` 实测（默认挂载 46 个工具）。它们是**子会话开口前的固定开场开销**，不是任务本身的消耗；换宿主/换 MCP 会变，只作参考，不阻断执行。
-
-### 相对强度
-
-- `highest`：按该模型实际暴露的强度档（variants）取最高档。
-- `middle`：取中间档；只有两档时取低档；只有一档时用唯一档。
-- 没有强度档信息的模型：不传强度参数，使用模型默认值，并在计划里给出警告。
-- 模型目录：Codex 读 `~/.codex/models.json`；Claude Code 用别名目录（haiku/sonnet/opus + low..max）；OpenCode/DSH 等读不到目录的宿主，首次计划时由用户给两个模型名，或提供 `<workspace>/.stabschef/catalog.json` / `$STABSCHEF_CATALOG_FILE`。
-
-### 两个模型槽位
-
-- **economy**：给 Vernunft / Anschauung / Tat，三档都取该模型的最高强度档。
-- **flagship**：给 Technik / Dasein；Technik 取中间档，Dasein 取最高档。
-- 槽位推荐由 `catalog.suggest_slots` 产生（有价格用混合单价，否则按名字关键词），**只是建议**；用户确认前不会写进 `local.yaml`。
-
-## 3. 本地状态与文件
-
-每个工作区独立维护 `<workspace>/.stabschef/`（全部在 `.gitignore` 里）：
-
-| 文件 | 作用 |
-|---|---|
-| `state.json` | 静默激活/扫描结果：宿主、模型目录快照 `catalogs`、MCP 快照 `mcp_snapshots`、最近计划 |
-| `router.yaml` | 规则表：首次激活时从 `rules/router.example.yaml` 复制 |
-| `local.yaml` | 本机选择：`model_slots`、`mcp_bindings`、`budget`（仅参考）等 |
-| `catalog.json` | 可选：手动模型目录 |
-| `mcp_servers.yaml` | 可选：手动列出 MCP 名称 |
-| `plans/<plan_id>.json` | 计划（状态 pending / approved / running / executed / partial / superseded） |
-| `runs/<run-id>/` | 每次执行：`prompts/`、`ledger.json`、`report.html` |
-
-## 4. 首次激活与首次预览
-
-**静默激活**（`StabschefService.__init__` → `config.bootstrap`）：
-
-1. 创建 `.stabschef/`、`plans/`、`runs/`；缺失时复制 `router.yaml`。
-2. 探测宿主（显式 `STABSCHEF_HOST` > MCP `initialize` 的 `clientInfo` > 已保存状态；认不出就是 `unknown`）。
-3. 读模型目录（best-effort）写进 `state.catalogs[host]`。
-4. 扫描宿主里**已经配置的所有 MCP** 写进 `state.mcp_snapshots[host]`：
-   - OpenCode：`opencode.json(c)` 的 `mcp.servers`（全局 + 项目）
-   - Codex：`~/.codex/config.toml` 的 `[mcp_servers.*]`（自动排除 `stabschef` 自己）
-   - Claude Code：项目 `.mcp.json`、`~/.claude.json` 的 `mcpServers`
-   - 所有宿主都可叠加 `.stabschef/mcp_servers.yaml` 手动清单
-5. 写 `local.yaml` 骨架（不改已有内容）。
-6. **不问问题、不调模型、不派子代理。**
-
-**首次计划预览**：`plan_task` 返回的 `card_markdown` 里，只要还有未确定的槽位或未分档的 MCP，就带上：
-
-- **五档模型选型**：经济槽 / 旗舰槽推荐 + 候选目录；
-- **已有 MCP 分档**：每个未分档 MCP 一条建议（只读查询类 → `anschauung`，其余默认 `dasein`，可改或 `unused`）。
-
-用户一次回复完成确认：`approve_plan(plan_id, accept_recommendations=true)`，或带 `model_slots` / `mcp_bindings`。确认前 `approve_plan` 会拒绝（未定模型槽或还有未分档 MCP 都报错），更不会执行。之后新出现的 MCP 保持 `unassigned`，在下次计划卡片里问；指纹里含未分档 MCP 名单，批准后才冒出的新 MCP 会让旧计划失效。
-
-## 5. 计划、批准、执行状态机
-
-```
-plan_task ──► pending ──approve_plan──► approved ──execute_plan──► running ──(全部 record_task_result)──► executed / partial
-                 │                          │
-                 └── revise_plan ──► superseded（旧计划作废）
+```json
+{
+  "goal": "核对订单并修复导出",
+  "options": {"strategy":"balanced","main_model":"model-A","planning_tokens":400,"reserve_percent":20,"model_budgets":{"model-A":10000}},
+  "budget_tokens": 20000,
+  "context_paths":["orders.csv"],
+  "tasks":[
+    {"id":"T0","execution":"local","title":"核对行数","operation":"count_lines","path":"orders.csv"},
+    {"id":"T1","execution":"dispatch","title":"定位问题","tier":"anschauung","depends_on":["T0"],"acceptance":"返回缺失编号","input_tokens":1600,"output_tokens":400,"overhead_tokens":400},
+    {"id":"T2","execution":"dispatch","title":"修复并测试","tier":"tat","slot":"flagship","depends_on":["T1"],"acceptance":"产出测试报告","estimated_task_tokens":5000},
+    {"id":"T3","execution":"main","title":"交付摘要","depends_on":["T2"]}
+  ]
+}
 ```
 
-- **指纹**：计划内容的 `sha256` 前 12 位作为 `plan_id = plan_<fp>`，覆盖目标、宿主、上下文路径、预算参考值、生效模型槽、任务档位/模型/强度/方式/依赖/输出、MCP 分档、未分档 MCP 名单。
-- `plan_task` 只读、不派活；`approve_plan` 先重算指纹确认计划没过期，再写用户选择并重算（指纹变化会得到新 `plan_id`，旧计划标 `superseded`）。
-- `revise_plan` 生成新 pending 计划；旧计划即使已批准也立即 `superseded`。
-- `execute_plan` 只接受 `status=approved` 且指纹一致的计划；它**不启动任何进程**，只创建 run（`running`）并返回原生派单指令。
+单行调整用 `revise_plan` 传入以下参数。模型未声明支持的强度会被拒绝。修改编号、删除或添加任务要提交完整 tasks，保持依赖图有效。替换总工作量会清掉旧的输入输出拆分。全量 tasks 和 changes 不可混用。
 
-## 6. 同 Agent 原生派单
+```json
+{"plan_id":"替换为最新计划编号","changes":{"T2":{"slot":"economy","effort":"high"}},"options":{"reserve_percent":15}}
+```
 
-`execute_plan(plan_id)` 做的事：
+## 估算与实测
 
-1. 为每个 `execution=dispatch` 的任务：
-   - 计算安全的产出路径（默认 `outputs/<T>.md`，拒绝 `..`、绝对路径）；
-   - 用 `adapters/base.py::build_task_prompt` 生成最小提示词（任务 + 验收 + 文件路径 + 产出绝对路径 +「不读主对话历史 / 不派子代理」约束），写入 `runs/<run-id>/prompts/<T>.md`；
-   - 调该宿主适配器的 `build_order(...)` 生成 **派单指令** `{tool, params, notes, depends_on, output...}`。
-2. 把结果交给主对话（文本 + `structuredContent`）：只需派出**依赖已满足**的任务（`ready_orders`）；每条指令都包含原样传给宿主原生工具的 `params`（含完整 `prompt`）。
-3. 主对话调用自己宿主的原生子代理/模型切换工具：
-   - **OpenCode**：`subagent(agent=<tier>, description, model="provider/model#effort", prompt)`（结构来自真实调用实测）。档位权限由 `.opencode/agents/<tier>.md` 控制。
-   - **Codex**：`spawn_agent(message, fork_turns="all", model, reasoning_effort)`。**已实测**（codex-cli 0.174.0-alpha.17）：默认即可传 model / reasoning_effort，父 `deepseek-flash#low` 派子 `deepseek-v4-pro#low` 成功返回 OK；但 `fork_turns:"none"` 时子代理收不到任务文本，只有 `fork_turns:"all"` 能正常工作（继承父历史，固定开销更高）。不要开启 `features.multi_agent_v2`（实测会让 root 忽略输入）。五档工具白名单在 Codex 内不存在，五档只体现为模型/强度/提示词差异。
-   - **Claude Code**：`Agent`（旧名 `Task`）子代理，`subagent_type/description/model/prompt`；未实机验证，effort 是否生效未确认。
-   - **DSH**：原生 `subagent` —— 实际字段是 `description`（必填）、`prompt`（必填），开启模型选择后可选 `provider` / `model` / `reasoning_effort`（provider 与 model 必须成对；来自本机 `@deepseek-ai/dsh-tool-subagent` 包）。实测：headless 通过 `--patch` 打开 `modelSelection`/`modelDiscovery` 后，用允许的父级同路由 `deepseek-official/deepseek-flash#low` 调 `subagent` 成功返回 OK；fresh 会话只允许父级当前路由，换不同模型需先在会话策略里允许路由（尚未实测）。Desktop/Web 预设对 spawn 开启模型选择，headless 默认未开；`.stabschef/local.yaml` 的 `adapters.dsh.provider` 默认 `deepseek-official`。适配器提示主对话如实说明限制，不许改用外部 CLI。
-   - **MiniMax Code**：原生 `task` 工具 —— 字段 `description`（必填）、`prompt`（必填）、`agent_name`（`explore` / `worker` / `verifier` 或自定义 Agent 名）、可选 `model`（精确 `<provider>/<model>`，如 `minimax/DeepSeek-Flash`、`minimax/MiniMax-M3.1-Flash`）、`effort`（该模型支持的档位，如 low/medium/high/xhigh/max）、`run_in_background`（适配器固定传 `false` 等结果）。来源：本机安装包 `@mavis/agent-tools/dist/desktop/builtin-defs.js`、`~/.minimax/config.yaml` 的模型表。档位映射：vernunft/anschauung → `explore`，tat/technik/dasein → `worker`（可在 `local.yaml` 的 `adapters.minimax-code.agent_map` 改）。MCP 已写入 `~/.minimax/mcp.json`，**需重启 MiniMax Code 生效；应用内未实机验证**。
-4. 主对话每完成一个子任务调用 `record_task_result(plan_id, task_id, status, summary, output, session_id, tokens, cost, error)`：
-   - `status` 仅 `succeeded` / `failed`；`succeeded` 要求所有 dispatch 前置任务已 `succeeded`；
-   - 记录失败时，把（传递）依赖它的 pending 任务自动标为 `blocked`；
-   - 重算 counts、重写 `ledger.json` / `report.html`，并返回下一批 `ready_orders`；
-   - 没有 pending 时自动收尾：全部成功 → `executed`，否则 `partial`。
-   - `execution=main` 的任务只记 `manual`，由主对话自己完成，不进入派单指令。
+| 档位 | 均衡槽位 | 均衡强度 | OpenCode 参考开场 Token |
+|---|---|---|---:|
+| 理性 vernunft | economy | highest | 160 |
+| 直观 anschauung | economy | highest | 1,143 |
+| 行动 tat | economy | highest | 2,090 |
+| 技艺 technik | flagship | middle | 7,815 |
+| 此在 dasein | flagship | highest | 32,582 |
 
-**预算**：`budget` 仅是参考对照。计划里给出「固定开销参考合计 + 任务量粗估」，超过参考值时只提示，**不阻断执行**。
+- economy 将前四档优先放在经济槽，前两档用最低强度，下一对用中档。quality 将第三档起放在旗舰槽并请求最高强度。显式 slot、effort 优先。不同策略的模型总量可能相同，不能预设节省比例。经济槽与旗舰槽可以相同。
+- 主对话保持原模型，不承诺为 main 切换。未指定 main_model 就单列未指定。local 仅允许工作区内普通文件的 count_lines 和 file_size，分别按二进制 LF 行数和字节数统计。拒绝绝对路径、越界和符号链接。不会按自然语言运行任意命令。
+- input_tokens 与 output_tokens 成对出现，均不含开场。缓存读包含于输入，推理包含于输出。未知时默认用 estimated_task_tokens（缺省 1,500）的约 75% 和 25%。开场只给派单行加一次，其他宿主应按实情填写 overhead_tokens。主对话已消耗的规划估算单列 planning_tokens，缺失则不计入。
+- 总量为规划加各行输入、开场和输出。按模型合计。同一模型名合并。预算为软提示，预留默认 20%，单步参考 60,000，总参考 200,000。model_budgets 的键需匹配确切模型名。预算超额不自动中断宿主。
+- 可在 .stabschef/local.yaml 合并下列**虚构费率**，每百万 Token 为一单位。input 是普通输入价，cached 缺省按 input，output 包含推理。只汇总单价齐全的任务部分，不含规划与预留。订阅用量无固定换算时不要设置价格。
 
-## 7. 适配器（原生派单指令）
+```yaml
+pricing:
+  unit: 示例单位
+  per_million:
+    model-A: {input: 2, cached: 0.5, output: 8}
+    model-B: {input: 1, cached: 0.2, output: 4}
+```
 
-| 宿主 | `tool` | `params` | 状态 |
-|---|---|---|---|
-| `opencode` | `subagent` | `agent`, `description`, `model`, `prompt` | 子代理参数结构实测；五档权限模板与固定开销已实测 |
-| `codex` | `spawn_agent` | `message`, `fork_turns: "all"`, `model`, `reasoning_effort` | **已实测**（0.174.0-alpha.17）：默认 spawn_agent 可换模型/强度；`fork_turns:"none"` 时子代理收不到任务文本，暂用 `"all"`（继承父历史）；MCP 已装入 Codex 实测 `stabschef_status` |
-| `claude-code` | `Agent` | `subagent_type`, `description`, `model`, `prompt` | 未实机验证 |
-| `dsh` | `subagent` | `description`, `prompt`, `provider`, `model`, `reasoning_effort` | 本机 `@deepseek-ai/dsh-tool-subagent` 包 schema。**实机验证**（headless + `--patch` 打开 `modelSelection`/`modelDiscovery`）：同一允许路由 `deepseek-official/deepseek-flash#low` 调用 `subagent` 成功返回 OK；fresh 会话只允许父级当前路由，换不同模型需先在会话策略里允许路由（未实测） |
-| `minimax-code` | `task` | `description`, `prompt`, `agent_name`, `model`, `effort`, `run_in_background: false` | 按本机 `MiniMax Code 3.1.27` 安装包 `@mavis/agent-tools/dist/desktop/builtin-defs.js` 的 `LocalTaskSchema` 写；模型目录读 `~/.minimax/config.yaml`；角色：vernunft/anschauung→explore，其余→worker。**MCP 与原生 task 派单已端到端实机验证**（`run_20261219T163706_76aeba`：T1 explore 只读返回文本→解锁 T2；T2 worker 写入 `outputs/T2.md`；计划 `executed`、run `succeeded`）；实测限制：task 必须顶层调用（放进 run_code 报 guest_error）、返回不含 token 用量；工作目录为用户主目录（%USERPROFILE%），目标具体项目需设 `STABSCHEF_WORKSPACE` |
+## 运行和恢复
 
-## 8. 路由规则（规则为主）
+- 新计划 pending。revise_plan 会生成新编号，旧版 superseded。approve_plan 按确认写入本地槽位和分档。用户当场修改选择时，可能先保存偏好并返回 pending 的新版，仍然不执行。执行前重新计算配置、适配器、任务与预算指纹。运行中禁止改版和重复启动。
+- approved 只可启动一次。任务 pending → issued → succeeded / failed，失败传递到下游 blocked。local 在依赖满足时直接走到终态。没有剩余项时运行 succeeded 或 partial，对应计划 executed 或 partial。执行只回传新发任务，跨进程使用本地文件锁。每次变更都写台账。文件独立原子替换，不提供跨文件事务，宿主进程外部副作用也无法回滚。
+- 有依赖时传入上游结论（每项最多 350 字符）与报告路径。依赖成功只说明宿主已回报；文件存在与非空检查不能证明内容正确。遇到进程退出，运行 `stabschef status --workspace . --plan-id PLAN_ID`。按台账核对 issued 任务的真实状态，已完成的回填，无法确认的标为失败并另建计划。终态台账能修正仍显示 running 的计划。
+- `record_task_result` 示例为 `{"plan_id":"PLAN_ID","task_id":"T1","status":"succeeded","summary":"定位到订单 102","tokens":{"input":1400,"cache_read":400,"output":300,"reasoning":100},"actual_model":"model-A"}`。只填宿主回报的增量。tokens.total 可以单独使用。范围缺失时不给总数。实际 Token 与预测总量分列。成本 cost 保持原始回报。
+- 校准按宿主、执行方式、档位、模型和请求强度分组。成功、确认实际模型与计划一致、回报完整且未手填输入输出拆分时才采样。扣除预计开场后与原工作量比较，保留最近 30 条，3 条起取中位数并限制在 0.5–2 倍。统计量在出计划时冻结，不因后续记录改变旧批准。可备份后移走 usage.json 重新积累。
+- 记录在 .stabschef/plans/ 的 JSON 和 HTML、runs/ 下的 ledger.json、report.html、prompts/ 和 outputs/。可能含项目路径和内容，避免提交到公共仓库。保留需要的记录后再迁移。
 
-`stabschef/routing.py`：按 `router.yaml` 规则顺序，统计每个规则 `when` 关键词在「标题 + 说明」里出现的总次数，取最高分；平分取靠前规则；全不命中落 `default_tier`。**不调用模型**。
+## 宿主与权限
 
-## 9. 省 token 的约束
-
-- 小活不拆：`execution=main` 为默认；dispatch 的固定开销参考值大于任务粗估时，计划里直接给出警告。
-- 子任务只拿最小上下文；产出写文件；主对话只收摘要与检查页路径。
-- 模型分层：前三档用经济模型的最高强度，第四档用旗舰模型的中间档，第五档拉满。
-- 批准前零派单；台账脚本生成（0 token）；未采集的 token 不估算、不编造。
+1. 模型目录优先 STABSCHEF_CATALOG_FILE，然后项目 .stabschef/catalog.json，最后尝试宿主探测。示例 `[{"id":"model-A","variants":["low","high"]},{"id":"model-B","variants":["low","high"]}]`。可在 local.yaml 设置 `model_slots: {economy: model-B, flagship: model-A}`。模型目录的价格和名称只是启发式推荐。
+2. MCP 绑定只向对应档位提示允许的服务器。未知用途推荐 unused。宿主最终决定可见工具、网络和写入权限。Codex 的 `adapters: {codex: {fork_turns: none}}` 用于已确认支持独立会话的构建，默认沿用 all。两者都要核验当前工具说明。不要强行用不兼容参数执行。
+3. STABSCHEF_APPROVAL=terminal 时，MCP 会拒绝 approve_plan。确认配置后在相同工作区的独立终端运行 `stabschef approve PLAN_ID --workspace . --host codex`，审阅并输入编号。该命令采用所示推荐。返回 pending 时须重新检查。能修改工作区、运行终端的宿主不在这种隔离的保护范围内。
+4. 只在信任的项目中启动。命令行的 status 和服务初始化会创建本地状态。模型任务由现有宿主执行。外部进程使用独立的[显式模式](../external/README.md)。

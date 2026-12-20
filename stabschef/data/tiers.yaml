@@ -45,7 +45,7 @@ tiers:
     order: 3
     title: 行动
     english: Action
-    description: 动手档：读写文件、执行命令、跑测试，但不联网、不加载技能、不用 MCP、不再派子代理。
+    description: 动手档：读写文件、执行命令、跑测试，但按计划请求工具，不再派子代理。
     tools: [read, glob, grep, edit, write, shell]
     mcp: bound
     model_slot: economy
@@ -56,7 +56,7 @@ tiers:
     order: 4
     title: 技艺
     english: Craft
-    description: 通用档：保留宿主内置工具（联网、技能、提问等），但不加载任何 MCP。
+    description: 通用档：保留宿主内置工具（联网、技能、提问等），仅请求已分档 MCP。
     tools: builtin
     mcp: bound
     model_slot: flagship
@@ -67,7 +67,7 @@ tiers:
     order: 5
     title: 此在
     english: Being-in-the-world
-    description: 全量档：宿主里按分档绑定的全部 MCP 与全部内置工具都在手，用来处理重活。
+    description: 全量档：宿主里按分档绑定的MCP 与宿主允许的内置工具按需选用，用来处理重活。
     tools: all
     mcp: bound
     model_slot: flagship

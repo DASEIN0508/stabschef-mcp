@@ -19,9 +19,9 @@ DEFAULT_TOOLS = {
 DEFAULT_PERMISSION_MODE = {
     "vernunft": "dontAsk",
     "anschauung": "dontAsk",
-    "tat": "bypassPermissions",
-    "technik": "bypassPermissions",
-    "dasein": "bypassPermissions",
+    "tat": "default",
+    "technik": "default",
+    "dasein": "default",
 }
 _SESSION_RE = re.compile(r'"session_id"\s*:\s*"([^"]+)"')
 

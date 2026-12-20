@@ -15,7 +15,7 @@ DEFAULT_SANDBOX = {
     "anschauung": "read-only",
     "tat": "workspace-write",
     "technik": "workspace-write",
-    "dasein": "danger-full-access",
+    "dasein": "workspace-write",
 }
 
 _KEY_RE = re.compile(r'"(?:thread_id|threadId|session_id|sessionId|conversation_id)"\s*:\s*"([^"]+)"')

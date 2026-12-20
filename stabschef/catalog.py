@@ -8,8 +8,8 @@ from typing import Any
 from .tiers import EFFORT_ORDER, normalize_variants
 from .util import load_yaml_file, truncate
 
-_CHEAP_WORDS = ("flash", "haiku", "mini", "lite", "fast", "small", "nano", "cheap", "free")
-_FLAGSHIP_WORDS = ("pro", "opus", "max", "ultra", "sonnet", "heavy", "large")
+_CHEAP_WORDS = ("flash", "haiku", "mini", "lite", "fast", "small", "nano", "cheap", "free", "sol")
+_FLAGSHIP_WORDS = ("pro", "opus", "max", "ultra", "sonnet", "heavy", "large", "astra")
 
 
 def _normalize_entry(entry: dict[str, Any], source: str) -> dict[str, Any] | None:
@@ -18,7 +18,7 @@ def _normalize_entry(entry: dict[str, Any], source: str) -> dict[str, Any] | Non
     mid = entry.get("id") or entry.get("model") or entry.get("slug")
     if not mid:
         return None
-    out: dict[str, Any] = dict(entry)
+    out: dict[str, Any] = {k: entry[k] for k in ("price_in","price_out") if k in entry}
     out["id"] = str(mid)
     out["name"] = str(entry.get("name") or entry.get("display_name") or mid)
     out["variants"] = normalize_variants(entry.get("variants"))
