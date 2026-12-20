@@ -1,46 +1,33 @@
 # Changelog
 
-## 0.1.0 — 2026-12-19 (preview)
+## 0.2.0 · 2026-12-20 · release candidate
 
-First written draft. Not yet pushed to GitHub at the time of writing.
+- Review per-step budgets, model allocation and three strategy summaries before execution. Export inert HTML previews and run a simulated offline demo.
+- Track main tasks, deterministic file measurements and native orders together. Validate result files and keep reported totals separate from projections.
+- Prevent duplicate issuance, prevent stale approvals and separate native runs from external commands. Support optional terminal confirmation.
+- Breaking changes include fresh plan IDs, re-review on changed assignments, mandatory main-task reports, text results for read-only roles, and compact MCP responses. Keep old plans as archives and replan.
+- Run the local tests and simulated stdio benchmark. Live host support remains version-dependent.
 
-### Added
 
-- MCP stdio server (`stabschef-mcp`) with six tools: `stabschef_status`, `plan_task`, `revise_plan`, `approve_plan`, `execute_plan`, `record_task_result`.
-- **Native same-agent dispatch route**: `execute_plan` starts no process. It prepares the run and returns dispatch orders (host-native tool name + params + full prompt); the main agent calls its own host's native subagent/model-switch tool, then reports each task through `record_task_result` (success or failure), which updates `ledger.json` + `report.html` and unlocks dependent tasks. Failed tasks auto-block their dependents.
-- Five tiers: `vernunft`, `anschauung`, `tat`, `technik`, `dasein` — model slots (`economy` / `flagship`), relative effort (`highest` / `middle`), reference fixed-cost baselines measured on OpenCode.
-- Silent first activation: local scan of model catalog and all pre-configured MCP servers; no questions, no model calls.
-- First plan preview carries model-slot selection and existing MCP tier classification; new MCPs discovered later must be confirmed before use.
-- Plan approval state machine with content fingerprint (`plan_<sha256[:12]>`); `revise_plan` invalidates old approvals; status flow `pending → approved → running → executed / partial`.
-- Reference-only budget estimate (no stop-on-exceed rule, never blocks execution).
-- Custom task `output` path honored with path-traversal sanitization (default `outputs/<T>.md`).
-- Adapters as native order builders: OpenCode (`subagent`), Codex (`spawn_agent`), Claude Code (`Agent`), DSH (`subagent` — fields from the installed `@deepseek-ai/dsh-tool-subagent` package: `description`, `prompt`, optional `provider`/`model`/`reasoning_effort`), MiniMax Code (`task` — fields from the installed `LocalTaskSchema`: `description`, `prompt`, `agent_name`, optional `model` (`provider/model`), `effort`, `run_in_background: false`).
-- MiniMax Code support: model catalog read from `~/.minimax/config.yaml` (`minimax/MiniMax-M3`, `minimax/MiniMax-M3.1-Flash`, `minimax/MiniMax-M4`, `minimax/DeepSeek-Flash`; effort options from `thinking.effortOptions` minus `default`); existing MCP list read from `~/.minimax/mcp.json`; Stabschef MCP entry written to `~/.minimax/mcp.json` (backup in `%TEMP%/opencode/minimax-mcp-backup`).
-- MCP inventory excludes Stabschef's own server; model catalog detection for Codex `models.json`, Claude Code alias catalog, custom `catalog.json` override.
-- `stabschef_status` now surfaces per-host limitations (`stabschef/host_limits.py`, `limitations` list + markdown section), and every native dispatch order carries them in `notes` (Codex fork_turns/quirk, DSH route allowlist, MiniMax task top-level / read-only roles / no token usage / workspace, Claude Code unverified, OpenCode agent files).
-- 24 unit tests covering effort math, routing, catalog/MCP discovery, plan → approve → revise → execute gate, budget estimate not blocking, dependency order/failure blocking, native dispatch order shapes, custom output sanitization, MCP protocol full plan → approve → execute → record loop, plus external CLI adapters (`external/`) and a dry-run external runner.
+## 0.1.0 · 2026-12-19 · Preview
 
-### Verified live (2026-12-19, local Windows machine)
+Initial public preview of a local MCP service, a workflow Skill and five native order builders.
 
-- **Codex + Stabschef MCP**: installed `~/.codex/config.toml` `[mcp_servers.stabschef]` and `~/.codex/skills/stabschef/SKILL.md`. In a `codex exec` session with approval bypass for the throw-away test workspace, Codex saw the `stabschef` MCP server, called `stabschef_status`, received the status (5 tiers, host Codex, workspace = the session workspace), and answered correctly. Two earlier findings fixed: using `uv run --directory` as the MCP command made the server cwd the repo instead of the user's project (switched to the installed entry point), and `stabschef_status` used to list Stabschef's own MCP server (now excluded).
-- **OpenCode subagent schema**: verified from a real subagent tool call input: `{agent, description, model, prompt}`; per-tier fixed-cost numbers were measured from OpenCode context usage API.
-- External-Agent CLI adapters from the previous draft (`codex exec`, `dsh --profile headless --patch`, `claude -p`, `opencode run`) are preserved separately under `external/` as an optional out-of-band mode with its own runner; they are not called by the default MCP flow. Codex and DSH CLI paths were live-tested earlier (2026-12-19: both returned OK; Codex ~12 s, token usage captured; DSH 10.67 s, usage summed over 2 steps); Claude Code / OpenCode CLI paths not live-tested.
+### Included
 
-### Known limitations
+- Six tools for status, planning, revision, approval, native run preparation and result recording.
+- Five routing presets, two model slots, deterministic keyword rules and advisory token estimates.
+- Best-effort model and MCP configuration discovery. Selections are stored locally. Hosts enforce their own tool permissions.
+- Local JSON ledgers and HTML reports. A separate experimental runner can start external CLIs.
+- 24 repository tests including in-process protocol checks, order construction and a dry run of the external runner.
 
-- **Codex native same-agent model switching — live verified with a quirk**: default `spawn_agent` (no feature flags) accepted `model="deepseek-v4-pro"`, `reasoning_effort="low"` from a parent running `deepseek-flash#low`; the child ran on `deepseek-v4-pro` and the parent answered `OK` when using `fork_turns="all"`. With `fork_turns="none"` the child session rollout contained only the environment message (no task text) and the child replied with a greeting. Enabling `features.multi_agent_v2` for `codex exec` made the root ignore the prompt — not used. The Codex native order therefore uses `fork_turns="all"` for now (inherits parent history → higher fixed cost).
-- **DSH native `subagent` — live-verified on the same allowed route**: with a `--patch` overlay enabling `modelSelection`/`modelDiscovery` (plus credentials + `agent-default-model` deepseek-flash low), the DSH headless agent called `subagent(description, prompt, name, provider="deepseek-official", model="deepseek-flash", reasoning_effort="low")` and finished with `OK`. `list_subagent_models(provider="deepseek-official")` in a fresh session listed only the parent route (`deepseek-official/deepseek-flash`); choosing a different model requires the session's allowed-route policy, which was not exercised.
-- **Claude Code — blocked at login**: desktop shortcut + CLI 2.1.332 exist, but `claude -p --output-format json …` returned `is_error: true, result: "Not logged in · Please run /login", terminal_reason: api_error`, 0 tokens. Native `Agent` subagent / model selection therefore not live-tested.
-- **MiniMax Code MCP — live-verified**: after restart, runtime log shows `utility MCP: Connected MCP server {"serverName":"stabschef", ... durationMs":224}` at 19:28:05; `mcp-runtime-names.json` lists the 6 Stabschef tools; the user's session called `stabschef_status` successfully (`.stabschef` created in user home (`%USERPROFILE%`) — MiniMax Code spawns the MCP server with cwd = user home, so set `STABSCHEF_WORKSPACE` in `mcp.json` env for a specific project).
-- **MiniMax Code native `task` dispatch — live-verified end-to-end (after fix)**: 
-  - First run (`plan_749e377df3df`, run `run_20261219T163319_ef5cd4`): `explore` child on `minimax/DeepSeek-Flash#max` started and succeeded, but returned `ROLE_MISMATCH` because the prompt asked a strictly read-only role to write `outputs/T1.md`.
-  - Fix: MiniMax Code adapter replaces the output-file section with a text-only instruction for `explore`/`verifier`.
-  - Re-test after MCP restart (`plan_c8452e874c2a`, run `run_20261219T163706_76aeba`): T1 `anschauung` → `explore` returned text (read-only, no write), `record_task_result` unlocked T2; T2 `tat` → `worker` wrote and read back `outputs/T2.md` (3 lines: `0` / `由 Stabschef 实测任务 T2 生成` / `2026-12-19`); plan `executed`, run `succeeded`, `report.html` generated.
-  - Observed MiniMax Code constraints: its `task` tool must be called at top level (calling it inside `run_code` returns `guest_error`); `task` results omit `model_verdict`, `file_change` and token usage, so token fields stay "未采集". Native `task` child sessions: `mvs_61b3aa24a5804e5c90621746d3a8cd8d` (explore), `mvs_6b163eea59534f90a24d93196eccef17` (worker).
-- **MiniMax model interface via OpenCode**: spawned an OpenCode child subagent with `opencode-go/minimax-m3.1-flash#low`; returned `OK` (succeeded, session `ses_d70f556c9ffeHWSE7hstvdwenl`, tokens input 31,951 / output 4 / reasoning 4 / cache read 187).
-- **Codex MCP status + native model switch** both live-verified (see above). OpenCode full MCP→record loop still not run live inside OpenCode (native `subagent` input schema and tier baselines were verified earlier).
-- Fixed-cost baselines (160 … 32,582) are OpenCode reference measurements (default double-MCP setup) and are not universal; the plan labels them as reference estimates and never blocks on them.
-- Token / cost fields in the ledger are only filled when the main agent passes them to `record_task_result` (no host-level auto collection yet); missing data shows "未采集", never estimated.
-- MiniMax Code adapter (`task` order) is live-verified end-to-end after fixing the read-only role prompt (`run_20261219T163706_76aeba`: T1 `explore` read-only text result → unlocks T2; T2 `worker` writes `outputs/T2.md`; plan `executed`, run `succeeded`). Known platform limits observed: `task` must be invoked at top level (not inside `run_code` → `guest_error`); `task` results omit `model_verdict`, `file_change` and token usage, so ledger token fields stay "未采集". MiniMax Code spawns MCP servers with cwd = user home (`%USERPROFILE%`); set `STABSCHEF_WORKSPACE` in `~/.minimax/mcp.json` env to target a specific project. The catalog suggestion heuristic is not price-aware (double-check slot suggestions).
-- Per-tier tool whitelist exists only on OpenCode (agent permissions); Codex/Claude Code/DSH native orders currently vary only model / effort / prompt.
-- Repo is created on GitHub (`DASEIN0508/stabschef-mcp`) but still empty; local git is not installed yet.
+### Project verification record · Windows · 2026-12-19
+
+- **MiniMax Code 3.1.27**. After restart the six tools were available. The first run exposed a read-only role mismatch. After a prompt change, plan `plan_c8452e874c2a` and run `run_20261219T163706_76aeba` completed. An explore child returned text. Recording it unlocked the worker, which wrote and read back `outputs/T2.md`. The plan ended as `executed`, the run as `succeeded`, with an HTML report. The tested host required top-level `task`, did not supply usage, model verdict or file-change fields, and launched the MCP server from the home directory.
+- **Codex CLI 0.174.0-alpha.17**. The MCP status call and a separate native child request from `deepseek-flash#low` to `deepseek-v4-pro#low` succeeded. The tested build inherited history with `fork_turns="all"` and lost the task message with `"none"`. An experiment with `features.multi_agent_v2` affected prompt delivery in that build.
+- **OpenCode 2.6.4**. Order parameters and tier input references were observed. A MiniMax model returned OK in OpenCode. A complete Stabschef integration in OpenCode remains unverified.
+- **DeepSeek Harness**. A headless test with model selection enabled returned OK on the allowed parent route. Switching to another route and the integrated MCP workflow remain unverified.
+- **Claude Code CLI 2.1.332**. Login was unavailable. The native integration remains unverified.
+- **External CLI**. Earlier independent smoke tests returned OK with Codex and DSH. See [external mode](external/README.md) for scope and permissions.
+
+For current behavior, including the distinction between requested settings and reported usage, see the [architecture notes](docs/architecture.md).

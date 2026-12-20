@@ -1,19 +1,18 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "stabschef-mcp"
-version = "0.1.0"
+version = "0.2.0"
 description = "Stabschef (Chief of Staff) — a five-tier model router MCP + Skill: plan first, approve, then dispatch to the right model and effort."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
 authors = [{ name = "DASEIN0508" }]
 keywords = ["mcp", "ai-agents", "model-router", "token-saving", "codex", "claude-code", "dsh"]
 classifiers = [
     "Programming Language :: Python :: 3",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
 ]
 dependencies = ["PyYAML>=6.0"]

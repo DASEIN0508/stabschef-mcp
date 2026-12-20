@@ -111,7 +111,9 @@ def _scan_codex(workspace: Path) -> list[dict[str, Any]]:
         data = load_toml(p)
         servers = data.get("mcp_servers")
         if isinstance(servers, dict):
-            for name in servers:
+            for name, cfg in servers.items():
+                if isinstance(cfg, dict) and cfg.get("enabled") is False:
+                    continue
                 _add(out, seen, str(name), "codex config.toml")
             return out
     except Exception:
@@ -159,6 +161,8 @@ def _scan_minimax(workspace: Path) -> list[dict[str, Any]]:
     servers = data.get("mcpServers") if isinstance(data, dict) else None
     if isinstance(servers, dict):
         for name, cfg in servers.items():
+            if isinstance(cfg,dict) and cfg.get("enabled") is False:
+                continue
             desc = str(cfg.get("description") or "") if isinstance(cfg, dict) else ""
             _add(out, seen, str(name), "minimax-code ~/.minimax/mcp.json", desc)
     return out
@@ -195,8 +199,7 @@ def _scan_extra(workspace: Path) -> list[dict[str, Any]]:
 def detect_mcp_servers(host: str | None, workspace: Path) -> list[dict[str, Any]]:
     """Best-effort discovery of MCP servers already configured on this machine.
 
-    Detection is read-only. Whatever is found here is merely a snapshot: the
-    router never enables an MCP for a tier until the user confirms its tier.
+    This snapshot suggests scope. The host controls actual tool access.
     """
     merged: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -232,9 +235,11 @@ def suggest_mcp_tier(name: str, description: str = "") -> dict[str, str]:
             "tier": "anschauung",
             "reason": "名字看起来是只读查询类，建议放只读档 Anschauung（会让该档固定开销上涨，可改）。",
         }
+    if not action_hit:
+        return {"tier":"unused","reason":"用途不明，核对用途后再分配。"}
     return {
         "tier": "dasein",
-        "reason": "用途未明或偏动手操作，默认放全量档 Dasein 最安全；可改成其它档或「不用」。",
+        "reason": "偏操作类，仅建议在 Dasein 按需使用，权限由宿主决定。",
     }
 
 

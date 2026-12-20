@@ -1,28 +1,72 @@
-# Adapters — native same-agent dispatch orders
+# Native host adapters
 
-Stabschef does **not** launch external CLIs. Each adapter turns a dispatch task into a native
-subagent order that the main agent executes inside its own host runtime.
+The main conversation dispatches tasks. The Python [order builders](../stabschef/adapters) only prepare arguments. Validate them against the active session before use. The [external runner](../external/README.md) has different permissions and a separate process.
 
-| Adapter | Host native tool | Status |
+| Host ID | Project evidence on 2026-12-19 | Limits |
 |---|---|---|
-| `opencode` | `subagent` (`agent`, `description`, `model` = `provider/model#effort`, `prompt`) | Schema verified against an actual OpenCode subagent call; five-tier agent permission files in `adapters/opencode/agents/` measured live |
-| `codex` | `spawn_agent` (`message`, `fork_turns: "all"`, `model`, `reasoning_effort`) | **Live-verified** (codex-cli 0.174.0-alpha.17): default `spawn_agent` accepts `model`/`reasoning_effort`; parent `deepseek-flash#low` spawned child `deepseek-v4-pro#low`, child answered OK. Quirk: `fork_turns:"none"` did not deliver the task text to the child (child rollout had only the environment message → greeted); `fork_turns:"all"` works but inherits parent history (higher fixed cost). Do NOT enable `features.multi_agent_v2` — in `codex exec` it made the root ignore the prompt. MCP registration live-verified (`stabschef_status`). |
-| `minimax_code` | `task` (`description`, `prompt`, `agent_name`, `model` = `provider/model`, `effort`, `run_in_background: false`) | Order builder implemented from the installed MiniMax Code 3.1.27 `LocalTaskSchema`; catalog from `~/.minimax/config.yaml`. **MCP + native `task` dispatch live-verified end-to-end**: `plan_c8452e874c2a` / run `run_20261219T163706_76aeba` — T1 `explore` read-only returned text → `record_task_result` unlocked T2; T2 `worker` wrote and read back `outputs/T2.md`; plan `executed`, run `succeeded`. Constraints observed: `task` must be called top-level (inside `run_code` → `guest_error`); `task` results omit token usage and `model_verdict`/`file_change`. MCP server cwd is the user home (`%USERPROFILE%`); set `STABSCHEF_WORKSPACE` in `~/.minimax/mcp.json` env to target a project |
-| `claude_code` | `Agent` (legacy `Task`) with `subagent_type`, `description`, `model`, `prompt` | Order builder implemented; **not live-tested**: Claude Code CLI 2.1.332 is installed but not logged in (`claude -p` returned `Not logged in · Please run /login`, 0 tokens); per-subagent effort unconfirmed |
-| `dsh` | `subagent` (`description`, `prompt`, optional `provider`, `model`, `reasoning_effort`) | **Live-verified (same allowed route)**: with headless `--patch` enabling `modelSelection`/`modelDiscovery`, `subagent(provider="deepseek-official", model="deepseek-flash", reasoning_effort="low", …)` ran and returned OK. Fields follow `@deepseek-ai/dsh-tool-subagent`. A fresh session only allows the parent's current route; switching to a different model needs the route allowed by session policy (not live-tested). Desktop/Web presets enable model selection for spawn; headless does not by default. No MCP client entry found in the installed DSH build |
+| `minimax-code` | MiniMax Code 3.1.27 completed a two-step run. See the [run record](../CHANGELOG.md). | Invoke `task` at the top level. Use exact model keys. Check the project directory. |
+| `opencode` | Native `subagent` arguments and reference input sizes were observed. | Full MCP dispatch and reporting still need a live test. |
+| `codex` | Status and a separate native model switch worked in CLI 0.174.0-alpha.17. | Inherited history is the default. Verify any fork_turns override. Check field combinations on your build. |
+| `dsh` | A headless test returned a result on the parent's permitted route. | No integrated MCP client path or cross-model switch was verified. |
+| `claude-code` | Order builder only. CLI 2.1.332 was logged out during the attempted test. | A matching agent definition is needed. The builder omits effort. |
 
-## OpenCode agents
+## MiniMax Code
 
-Copy `adapters/opencode/agents/*.md` into `<workspace>/.opencode/agents/` or the global agents directory.
+Follow the [project setup](../README.md). Catalog discovery reads `~/.minimax/config.yaml` and MCP discovery reads `~/.minimax/mcp.json`, with `MINIMAX_DATA_DIR` as a directory override. The first two tiers map to `explore` and the others to `worker`. The mapping is configurable. The adapter requests `run_in_background=false`. Store text results from `explore` or `verifier` in `summary`. Missing usage or model confirmation must stay unknown.
 
-- `vernunft.md`: deny all tools → 0 tools (~160 fixed tokens)
-- `anschauung.md`: allow `read` `glob` `grep` (~1,143 fixed tokens)
-- `tat.md`: allow `read` `glob` `grep` `edit` `write` `shell` (2,090 fixed tokens)
-- `technik.md`: allow all, deny MCP prefixes → edit the two deny names to match your installed MCP servers (7,815 fixed tokens in the reference setup)
-- `dasein.md`: allow all (32,582 fixed tokens with the reference double-MCP setup)
+## OpenCode V2
 
-## Codex notes (live-verified)
+Merge the following into the project configuration. Use the installed executable's absolute path if needed. For the [V2 schema](https://opencode.ai/docs/mcp-servers/) the local server sits under `mcp.servers`.
 
-- Default `spawn_agent` in `codex-cli 0.174.0-alpha.17` accepts `model` and `reasoning_effort` — no feature flag needed.
-- Quirk: `fork_turns = "none"` did not deliver the task text to the child in this alpha build (child received only the environment message); `fork_turns = "all"` works but inherits parent history.
-- Do not set `[features.multi_agent_v2] enabled = true` for `codex exec`: in live tests it made the root ignore the input prompt.
+```json
+{
+  "mcp": {
+    "servers": {
+      "stabschef": {
+        "type": "local",
+        "command": ["stabschef-mcp"],
+        "environment": {"STABSCHEF_HOST": "opencode"}
+      }
+    }
+  }
+}
+```
+
+Review [each template](opencode/agents/) before copying it into `.opencode/agents/`. The current files use `mode: all`. Restrict them to subagents when appropriate. The first two tiers use text results. Tat permits shell commands. Technik starts with broad access and denies two example MCP prefixes. Dasein allows all actions in the template. None of these files is generated from your MCP bindings. Apply explicit [host permissions](https://opencode.ai/docs/permissions/) and check effective tools, including nested delegation. Wait for the child report before recording the result.
+
+## Codex
+
+Merge this block into the active Codex configuration, commonly `~/.codex/config.toml`. Verify the effective workspace in the session.
+
+```toml
+[mcp_servers.stabschef]
+command = "stabschef-mcp"
+env = { STABSCHEF_HOST = "codex" }
+startup_timeout_sec = 60
+```
+
+Install the Skill under `.agents/skills/stabschef/SKILL.md` in the project or `~/.agents/skills/stabschef/SKILL.md` for current [Codex skill discovery](https://developers.openai.com/codex/skills/). Check version-specific paths on older builds. This build looks for `models.json` and `config.toml` under `CODEX_HOME` or `~/.codex`.
+
+The order uses `message`. The tested alpha lost task text with `fork_turns="none"`. Its separate feature-flag observation is historical. Check [current agent settings](https://developers.openai.com/codex/subagents/) and the active tool schema. Stop if overrides and history policy cannot both be honored.
+
+## Claude Code
+
+Merge into a project `.mcp.json` file.
+
+```json
+{
+  "mcpServers": {
+    "stabschef": {
+      "command": "stabschef-mcp",
+      "args": [],
+      "env": {"STABSCHEF_HOST": "claude-code"}
+    }
+  }
+}
+```
+
+Define the selected tier IDs as [subagents](https://code.claude.com/docs/en/sub-agents) in `.claude/agents/`. Verify tools, model eligibility and effort on the signed-in account. The alias list in this package is static. A planned effort value alone cannot confirm the effective setting.
+
+## DeepSeek Harness
+
+`STABSCHEF_HOST=dsh` selects the order builder in an existing MCP client or service integration. It does not install a client in DSH. Verify model selection, the permitted provider and model, and result notifications. Supply a catalog or explicit model names. Use `.stabschef/mcp_servers.yaml` for a manual inventory when needed.

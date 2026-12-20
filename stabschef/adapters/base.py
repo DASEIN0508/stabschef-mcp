@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pathlib import PurePosixPath
+from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any
 
 
@@ -14,7 +14,13 @@ def safe_output_rel(output: Any, tid: str) -> str:
         return default
     if PurePosixPath(rel).is_absolute():
         return default
-    return rel
+    parts = PurePosixPath(rel).parts
+    if not parts or parts[0].lower() in {"ledger.json", "report.html", "prompts"}:
+        return default
+    if any(PureWindowsPath(x).is_reserved() or x.endswith((" ", "."))
+           or any(ord(c) < 32 or c in ':*?"<>|' for c in x) for x in parts):
+        return default
+    return "/".join(parts)
 
 
 def build_task_prompt(
@@ -48,11 +54,20 @@ def build_task_prompt(
         for p in context_paths:
             lines.append(f"- {p}")
         lines.append("")
-    lines.append("## 产出（绝对路径）")
-    lines.append(f"把最终结果写进这个文件：`{output_abs}`")
-    lines.append("不要粘贴大段原文；完成后只回复一句结论 + 产出文件路径。")
+    if not output_abs:
+        lines.extend(["## 产出", "只读任务，不要创建、修改或写入任何文件。请直接返回简短结论。"])
+    else:
+        lines.append("## 产出（绝对路径）")
+        lines.append(f"把最终结果写进这个文件：`{output_abs}`")
+        lines.append("不要粘贴大段原文；完成后只回复一句结论 + 产出文件路径。")
     lines.append("")
     lines.append("## 约束")
+    if "mcp" in task:
+        lines.append("- 仅允许使用以下已分档 MCP（仍受宿主权限限制）：" + (", ".join(task["mcp"]) or "无"))
+    if task.get("tier") == "vernunft":
+        lines.append("- 仅处理已给出的文字，不调用工具。")
+    if task.get("tier") == "anschauung":
+        lines.append("- 只读检索，不执行命令，不更改文件。")
     lines.append("- 不要读取或假设主对话的历史；这里的信息就是全部上下文。")
     lines.append("- 不要调用子代理，也不要再分派任务。")
     lines.append("- 没做完或做不了就直说，并写出原因。")

@@ -1,9 +1,5 @@
 # Stabschef per-workspace state (model selections, MCP bindings, plans, runs)
-.stabschef/local.yaml
-.stabschef/state.json
-.stabschef/plans/
-.stabschef/runs/
-.stabschef/router.yaml
+.stabschef/
 
 # Legacy name used in early notes
 .router/

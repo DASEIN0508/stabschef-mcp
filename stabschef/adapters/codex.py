@@ -33,16 +33,18 @@ def build_order(
 ) -> dict:
     model = resolved.get("model")
     effort = resolved.get("effort")
-    params: dict = {"message": prompt, "fork_turns": "all"}
+    cfg = (local.get("adapters") or {}).get("codex", {})
+    fork = cfg.get("fork_turns", "all")
+    if fork not in ("all", "none"):
+        raise ValueError("fork_turns 只能是 all 或 none，请先核对宿主能力")
+    params: dict = {"message": prompt, "fork_turns": fork}
     if model:
         params["model"] = str(model)
     if effort:
         params["reasoning_effort"] = str(effort)
     notes = [
-        "在同一个 Codex 会话里调用原生 spawn_agent（不要启动外部 CLI）。",
-        "本机 codex-cli 0.174.0-alpha.17 实测：spawn_agent 默认就能传 model 与 reasoning_effort（无需额外开启 feature）；"
-        "但 `fork_turns=\"none\"` 时子代理收不到任务文本，只有 `fork_turns=\"all\"` 能正常开工——所以这里用 all。",
-        "因为 fork_turns=all 会继承父对话历史，子代理固定开销会明显高于全新会话；对接新版 Codex 时若 none 修好了可改回。",
-        "Codex 的子代理没有逐档工具白名单，五档在 Codex 内只体现为模型/强度与提示词差异。",
+        f"当前请求 fork_turns={fork}。仅在宿主明确支持该组合时调用 spawn_agent。",
+        "若继承父会话会忽略模型或强度，请停止派单并重新规划。不要隐式降级。",
+        "旧版 alpha 的独立会话曾缺失任务文字，请核对实际消息和模型。",
     ]
     return {"host": HOST, "tool": NATIVE_TOOL, "params": params, "notes": notes}

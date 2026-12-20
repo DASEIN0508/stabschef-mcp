@@ -15,7 +15,7 @@ DEFAULT_PERMISSION_MODE = {
     "anschauung": "read-only",
     "tat": "workspace-write",
     "technik": "workspace-write",
-    "dasein": "danger-full-access",
+    "dasein": "workspace-write",
 }
 _KEY_RE = re.compile(r'"(?:sessionId|session_id|runId|run_id)"\s*:\s*"([^"]+)"')
 
