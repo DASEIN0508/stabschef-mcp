@@ -4,7 +4,7 @@
 
 **Plan work before spending your AI quota.**
 
-[简体中文](README.md) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
+[简体中文](README.md) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md) · [Collaboration and feedback](#collaboration-and-feedback)
 
 `v0.3.8` · Public Beta · Python 3.10+ · MIT
 
@@ -54,6 +54,10 @@ The complete workflow entry point is `stabschef-full-mcp`; the legacy entry poin
 Estimates are ranges, not hard budget limits. Subscription percentages require authoritative snapshots and enough comparable local observations; missing measurements remain unknown. No cloud telemetry is uploaded automatically. Credentials stay with local configuration/native tools. Host permissions remain authoritative.
 
 [Development status and roadmap (Chinese)](ROADMAP.md) · [OpenCode field notes (Chinese, redacted)](docs/OpenCode-实机验证记录.md) · [Full verification notes (Chinese)](本次验证.md)
+
+## Collaboration and feedback
+
+Developers, researchers, and AI agent users are welcome to help improve Stabschef. Share ideas, user feedback, bug reports, code contributions, or collaboration proposals through [GitHub Issues](https://github.com/DASEIN0508/stabschef-mcp/issues) or [Pull Requests](https://github.com/DASEIN0508/stabschef-mcp/pulls).
 
 Please file a minimal redacted reproduction in [Issues](https://github.com/DASEIN0508/stabschef-mcp/issues). Do not share secrets, session tokens or private source code.
 

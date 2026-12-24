@@ -4,7 +4,7 @@
 
 **让每一步 AI 工作都有计划、有依据、有回报。**
 
-[English](README.en.md) · [快速开始](#快速开始) · [版本进展与路线图](ROADMAP.md) · [更新日志](CHANGELOG.md)
+[English](README.en.md) · [快速开始](#快速开始) · [版本进展与路线图](ROADMAP.md) · [更新日志](CHANGELOG.md) · [合作与建议](#合作与建议)
 
 `v0.3.8` · Public Beta · Python 3.10+ · MIT
 
@@ -105,9 +105,13 @@ python demo_full.py
 
 [OpenCode 实机记录（脱敏摘要）](docs/OpenCode-实机验证记录.md) · [完整离线测试记录](本次验证.md) · [未来路线图](ROADMAP.md)
 
-## 隐私、权限与贡献
+## 隐私与权限
 
 本地数据保留在项目的 `.stabschef/`，不要提交到公开仓库。由宿主和原生 CLI 管理授权、模型与凭据；外部执行默认只读，写入须经用户确认并配置。可选验收 API 的密钥使用本地环境变量，不应写入对话或提交 Git。本项目不会自动上传使用遥测，无法替宿主保证所有权限或阻止其绕过工作流。
+
+## 合作与建议
+
+欢迎开发者、研究者和 AI Agent 用户一起完善 Stabschef。无论是功能建议、使用体验、问题反馈，还是代码贡献与项目合作，都欢迎通过 [GitHub Issues](https://github.com/DASEIN0508/stabschef-mcp/issues) 或 [Pull Requests](https://github.com/DASEIN0508/stabschef-mcp/pulls) 参与。
 
 反馈时请写明系统、宿主/CLI/MCP 版本、复现步骤、脱敏错误和期望行为。不要上传 API Key、登录令牌、完整会话、任务原文或私人代码。
 
