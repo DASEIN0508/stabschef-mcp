@@ -1,88 +1,114 @@
-# Stabschef · 幕僚长
+<div align="center">
 
-**先看每一步用谁、做什么、预计花多少，再决定是否开工。**
+<img src="assets/stabschef-banner.svg" alt="Stabschef — Plan. Approve. Delegate." width="100%">
 
-[快速演示](#一分钟离线演示) · [宿主接入](adapters/README.md) · [预算与协议](docs/architecture.md) · [变更记录](CHANGELOG.md) · [MIT](LICENSE)
+**让每一步 AI 工作都有计划、有依据、有回报。**
 
-Stabschef 是一个本地 stdio MCP 服务，面向已经在使用编程 Agent 的开发者。主对话提出任务清单，幕僚长生成逐步预算和三种模型分配方案。你可以只改一行，确认后再由宿主执行，最后在本地对照预估与回报。
+[English](README.en.md) · [快速开始](#快速开始) · [版本进展与路线图](ROADMAP.md) · [更新日志](CHANGELOG.md)
 
-**v0.2.0 候选版**　Python 3.10+ · PyYAML · 无需为幕僚长配置 API Key。使用宿主模型仍可能消耗额度。
+`v0.3.8` · Public Beta · Python 3.10+ · MIT
 
-## 一分钟离线演示
+</div>
 
-在源码根目录打开 PowerShell。以下命令使用独立环境，不改宿主设置。首次安装可能需要下载依赖。
+> **公开测试版。** 本地流程和离线测试已经通过；历史 Beta 3/7 已有 Windows OpenCode 实机链路记录；当前发布候选 仍需真实账号与桌面回归。欢迎反馈问题，不承诺固定的节省比例。
 
-```powershell
-py -3 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install .
-.\.venv\Scripts\stabschef.exe demo --out .\Stabschef-demo
-Start-Process .\Stabschef-demo\01-before.html
-```
+## 为什么做幕僚长？
 
-若使用交付包里的 wheel，可将第二行末尾的点换为该 wheel 的路径。macOS / Linux 使用以下命令。
+当我们把所有任务交给一个旗舰模型时，简单工作和复杂工作会一起消耗昂贵的额度；任务交给另一个 AI 后，原来的用户意图也可能发生偏差。
+
+Stabschef 是一个本地 MCP + Skill，连接用户已经在使用的 AI Agent。它先理解你的需求，再展示每一步将由谁执行、预计消耗多少、怎样交付。你确认后才开始。
+
+**先确认需求，再决定怎么花额度。**
+
+## 工作方式
+
+<img src="assets/workflow.svg" alt="A-side agent selects Economy or Heavy; Heavy dispatches only to Codex or Claude Code; optional acceptance returns to the user." width="100%">
+
+1. 主动提问，消除歧义并让用户选择经济或重型模式。
+2. 中文复述需求；重型模式同时询问是否需要任务验收。
+3. 展示任务拆分、预计模型与 Token、可用的额度信息；重型附上完整中英核验稿。
+4. 用户批准所展示的计划后，经济模式按需分档执行；重型模式通过原生 CLI 委派。
+5. 返回进度、原始结果与中文汇报。若开启验收，仅列出完成情况、证据和不足，用户决定是否继续。
+
+### 经济模式 · Economy
+
+按任务难度分配工作，不把简单任务一律交给旗舰模型。每次计划都显示全部五档，包括未分配的档位。
+
+| 分档 | 用途 | 默认建议 |
+| --- | --- | --- |
+| Vernunft · 理性 | 总结、改写、简单推理 | 经济模型 |
+| Anschauung · 直观 | 只读检查与检索 | 经济模型 |
+| Tat · 行动 | 具体修改、命令、测试 | 经济模型 |
+| Technik · 技艺 | 多工具与复杂实现 | 旗舰模型 |
+| Dasein · 此在 | 复杂综合任务 | 旗舰模型高强度 |
+
+五档是**任务分类**，不是五次强制模型调用。真实模型和权限由宿主决定；不支持原生派单时由当前 Agent 执行，并明确显示。
+
+### 重型模式 · Heavy
+
+适合复杂代码、工程和需要高完成度的任务。规划端 A 可以是 **WorkBuddy、DeepSeek Harness (DSH)、OpenCode**；工作端 B 只使用 **Codex 或 Claude Code**，沿用其原生 CLI 和已配置的供应商。DSH 不再作为重型工作端。
+
+派单前展示：原始中文 → 优化中文 → 优化说明 → 实际英文 → 中文回译。用户可以对照核验，再批准。其他 A 端日常任务不强制翻译；英文结果保留原始回执，A 端负责中文汇报。
+
+后台运行收到终态即返回，不需要手动在 Codex 桌面发送。默认最长等待 6 小时（可配置）；不是预计完成时间。失败、超时或未取得可验证终态时，不自动重发。
+
+[查看完整中英核验示例](中英核验示例.md)
+
+## 让预算和实际用量分开
+
+- 将计划按步骤列出预期模型、输入/输出 Token 区间，费率可用时提供费用估计。
+- 对订阅额度，读取可用的官方快照；在足够、同类本地样本基础上估计消耗百分点。无可靠数据就明确标注未采集或样本不足。
+- 不设置强制预算上限，不在达到估计时自动取消任务。平台自身限额仍有效。
+- 用量差值、误差和执行记录保存在本机；不自动将用户数据上传中心服务。
+
+[额度计算与校准方法](额度计算说明.md)
+
+## 可选任务验收
+
+任务执行后依据已确认的需求和实际产物列出完成项、未完成项、证据不足项及改进方向。可选当前 A、已配置的外部 Agent 或兼容 API。验收员没有自动打回、重做或否决用户决定的权力。独立三级审查是未来能力，目前只保留策略模块，默认不启动。
+
+## 快速开始
+
+**先离线试用。** Windows 用户从 [Releases](https://github.com/DASEIN0508/stabschef-mcp/releases) 下载对应版本完整安装包，解压到独立目录。需要 Python 3.10–3.14（建议 3.12）；支持已安装的 uv。无需单独购买幕僚长 API，使用外部模型仍消耗对应账号额度。
+
+1. 运行 `01-Install.cmd`，选择 A 端（1 WorkBuddy / 2 DSH / 3 OpenCode），指定实际项目目录。
+2. 运行 `02-Verify.cmd` 进行离线验证。
+3. 重启或启动对应 A 端，按宿主要求手动信任和启用 MCP；调用 `stabschef_status` 检查真实连接。
+4. 先测试规划，不批准派单。示例：
+
+   > 使用幕僚长，先提问并让我选择模式。计算 144+96 公里、2.4+1.6 小时的平均速度。先给预算及计划，不执行。
+5. 确认宿主、本机 CLI、模型供应商及授权范围后再执行。若旧 CLI 路径失效，先诊断并确认候选，不自动改换供应商。
+
+[完整安装指南](先读我.md) · [连接器启用与 CLI 路径排查](03-连接器开启说明.md) · [试用题](试用测试题.txt)
+
+源码的离线测试（已建立 Python 环境）：
 
 ```bash
-python3 -m venv .venv
-.venv/bin/python -m pip install .
-.venv/bin/stabschef demo --out Stabschef-demo
+python -m pip install .
+python -m unittest discover -s tests -q
+python demo_full.py
 ```
 
-按编号打开四份 HTML，分别查看原计划、单步改派、审批和对账。演示只写入新目录，使用临时工作区和模拟宿主，无需登录。重复演示时换一个空缺目录名。演示中的费用、模型选择、任务结果及所有 Token 均为样例。
+新完整流程入口：`stabschef-full-mcp`；旧 0.2 入口保留，旧计划作为存档，升级后重新规划。其他操作系统的安装方式和实际宿主支持请先核验。
 
-### 示例 · 导出 CSV 时漏掉最后一笔订单
+## 兼容性与验证
 
-| 步骤 | 验收目标 | 初始安排 | 修改后 | 预计 Token |
-|---|---|---|---|---:|
-| T0 | 核对三行源文件 | 本地程序 | 不变 | 0 |
-| T1 | 定位缺失的订单 102 | Sol | 不变 | 2,400 |
-| T2 | 修复末行导出 | Astra | 不变 | 6,400 |
-| T3 | 有无末尾换行均导出两笔 | Astra | Sol | 3,600 |
-| T4 | 汇总结果与缺失用量 | 主对话 Astra | 不变 | 800 |
+| 组件 | 本版状态 |
+| --- | --- |
+| 完整 MCP 本地逻辑 | Linux 上 81 项自动测试通过；本地安全计算、计划批准、翻译字段检查、回执测试 |
+| DSH 作为 A | 真实 DSH 0.3.0-rc.4 客户端发现并调用本地 MCP；模型服务为离线模拟；桌面版待验证 |
+| WorkBuddy 作为 A | 安装/配置迁移离线验证；Windows 新版实际交互需验证，首次信任须用户操作 |
+| OpenCode 作为 A | 历史 Beta 3 经济、Beta 7 重型均有 Windows 实机日志；当前发布候选 V2 配置离线验证，待回归 |
+| Codex / Claude Code 作为 B | Beta 7 有真实 Codex CLI 终态和验收记录；当前发布候选模拟协议通过。Claude、实际供应商/额度扣减与模型切换待验证 |
 
-规划另计 400。改派 T3 后，Astra 的预估由 11,200 变成 7,600，Sol 由 2,400 变成 6,000。总量均为 13,600。预留 20% 后为 16,320。演示没有调用这些模型，也没有测量订阅扣减。
+**实机测试不是节省额度测试。** 历史 Beta 7 的真实 CLI 累计 Token 超出了估计上限（大量缓存输入，费用和订阅扣减未知）；后续先修正估算口径。不存在已经证实的固定节省比例、绝对翻译保真或 AI 自身绝对正确性。
 
-## 把它接到 Codex
+[OpenCode 实机记录（脱敏摘要）](docs/OpenCode-实机验证记录.md) · [完整离线测试记录](本次验证.md) · [未来路线图](ROADMAP.md)
 
-先在目标项目里忽略 `.stabschef/`，再检查实际路径。以下以在源码目录安装的 Windows 入口为例。
+## 隐私、权限与贡献
 
-```powershell
-.\.venv\Scripts\stabschef-mcp.exe --version
-.\.venv\Scripts\stabschef.exe status --host codex --workspace C:\work\demo
-```
+本地数据保留在项目的 `.stabschef/`，不要提交到公开仓库。由宿主和原生 CLI 管理授权、模型与凭据；外部执行默认只读，写入须经用户确认并配置。可选验收 API 的密钥使用本地环境变量，不应写入对话或提交 Git。本项目不会自动上传使用遥测，无法替宿主保证所有权限或阻止其绕过工作流。
 
-将以下片段合并到宿主 MCP 配置，保留已有配置并替换两处绝对路径。不要把示例路径当作自己的工作区。
+反馈时请写明系统、宿主/CLI/MCP 版本、复现步骤、脱敏错误和期望行为。不要上传 API Key、登录令牌、完整会话、任务原文或私人代码。
 
-```toml
-[mcp_servers.stabschef]
-command = "C:/tools/stabschef/.venv/Scripts/stabschef-mcp.exe"
-env = { STABSCHEF_HOST = "codex", STABSCHEF_WORKSPACE = "C:/work/demo" }
-```
-
-如需额外的交互确认，可在同一 env 表加入 `STABSCHEF_APPROVAL = "terminal"`。把 [SKILL.md](SKILL.md) 放入宿主可识别的技能目录，重启后核对工作区、六个工具、模型目录与已启用的原生工具。MCP 服务按行读取标准输入，直接启动时会等待消息。
-
-> 请先用幕僚长列计划。核对 orders.csv 行数，定位导出缺失的原因，修改导出逻辑并验证两种末尾换行。列出每步模型、强度、输入输出、依赖和验收结果。展示三种分配方案，等我确认。不要自行批准。
-
-不知道模型名时先用 `stabschef_status` 核对。可在项目的 `.stabschef/catalog.json` 放入确切可用的模型 ID 和强度档。目录、模型实际授权和切换能力需要分别核验。某些 Codex 版本无法在继承会话的同时换模型，遇到冲突请停止并改计划。
-
-## 六个工具
-
-| 工具 | 用途 |
-|---|---|
-| `stabschef_status` | 初始化或刷新本地状态。传 `plan_id` 可查版本与待回填编号 |
-| `plan_task` | 生成待审计划、逐步预算、三种方案以及静态 HTML |
-| `revise_plan` | 调整单步、策略、预算或整份清单，原版本失效 |
-| `approve_plan` | 记录明确同意的版本，若实际任务、分档或预算改变则需重新审阅 |
-| `execute_plan` | 处理已就绪的内置统计，发出当前可执行的主对话和派单任务 |
-| `record_task_result` | 登记成功或失败、产出及已知用量，解锁后续任务，刷新检查页 |
-
-五档 ID 沿用 `vernunft`、`anschauung`、`tat`、`technik`、`dasein`。指定模型槽位不会自动升级工具权限。只读任务返回摘要，写入任务核对实际非空文件。
-
-## 边界与验证
-
-- 默认审批依赖宿主准确传达用户决定。终端模式会拒绝通过 MCP 批准，仍需信任本机账户、宿主和工作区。静态 HTML 不执行任何操作。
-- 预算为软提醒。宿主负责模型、工具权限、上下文与实际花费。幕僚长不能读取订阅余额，无法限制未经过它的调用。没有模型用量就留空。
-- 发现不明 MCP 时推荐 `unused`。投递给子任务的工具说明只表达请求范围，仍需在宿主中落实权限。原生路线不拉起外部 CLI。
-- 旧版工作区先备份，旧计划仅作存档，请在新版本重新规划。跨宿主切换建议分工作区核对模型与分档。
-- 验证命令为 `python -m unittest discover -s tests -v` 和 `python benchmarks/wire.py`。本版在 Linux、Python 3.12 测试，包含实际 stdio 服务和模拟宿主。Windows 与真实宿主组合仍需验收。
-
-更多内容见[配置和排障](docs/architecture.md)、[五个适配器](adapters/README.md)和[独立外部执行说明](external/README.md)。
+[Issues](https://github.com/DASEIN0508/stabschef-mcp/issues) · [MIT License](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)

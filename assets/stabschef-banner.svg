@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="340" viewBox="0 0 1280 340" role="img" aria-labelledby="title desc">
+<title id="title">Stabschef</title><desc id="desc">Plan. Approve. Delegate. A local MCP for AI agents.</desc>
+<rect x="3" y="3" width="1274" height="334" rx="40" fill="#fafbfc" stroke="#dce0e5" stroke-width="2"/>
+<rect x="52" y="55" width="71" height="71" rx="20" fill="#172334"/>
+<path d="M75 78h26M75 90h19M75 102h10" stroke="#fff" stroke-width="5" stroke-linecap="round"/>
+<circle cx="105" cy="104" r="5" fill="#5a9bff"/>
+<g font-family="Inter,Arial,sans-serif" fill="#172334">
+<text x="146" y="84" font-size="17" font-weight="700" letter-spacing="3">MCP + SKILL</text>
+<text x="146" y="112" font-size="18" fill="#607083">LOCAL AGENT ORCHESTRATION</text>
+<text x="52" y="207" font-size="76" font-weight="700" letter-spacing="-3">Stabschef.</text>
+<text x="56" y="258" font-size="28" fill="#44546a">Plan. Approve. Delegate.</text>
+<text x="56" y="302" font-size="17" fill="#607083">Human-approved work · Visible estimates · Evidence-based results</text>
+</g>
+<rect x="922" y="42" width="305" height="256" rx="30" fill="#fff" stroke="#dce0e5" stroke-width="2"/>
+<g font-family="Inter,Arial,sans-serif" font-size="17" font-weight="600" fill="#29394d">
+<circle cx="954" cy="79" r="9" fill="#e1edff"/><circle cx="954" cy="79" r="4" fill="#3977cf"/><text x="975" y="85">01 / Understand</text>
+<path d="M954 92v26" stroke="#cfd9e6" stroke-width="2"/>
+<circle cx="954" cy="132" r="9" fill="#e1edff"/><circle cx="954" cy="132" r="4" fill="#3977cf"/><text x="975" y="138">02 / Plan</text>
+<path d="M954 145v26" stroke="#cfd9e6" stroke-width="2"/>
+<circle cx="954" cy="185" r="9" fill="#d5efdf"/><path d="m950 185 3 3 5-6" fill="none" stroke="#267448" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><text x="975" y="191">03 / You approve</text>
+<path d="M954 198v26" stroke="#cfd9e6" stroke-width="2"/>
+<circle cx="954" cy="238" r="9" fill="#e1edff"/><circle cx="954" cy="238" r="4" fill="#3977cf"/><text x="975" y="244">04 / Delegate</text>
+<text x="945" y="279" font-size="12" font-weight="500" fill="#788697">PUBLIC BETA • 0.3.8</text>
+</g></svg>

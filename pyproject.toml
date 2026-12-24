@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stabschef-mcp"
-version = "0.2.0"
-description = "Stabschef (Chief of Staff) — a five-tier model router MCP + Skill: plan first, approve, then dispatch to the right model and effort."
+version = "0.3.8"
+description = "Stabschef (Chief of Staff) — a local MCP + Skill for planning, advisory cost estimates, bilingual delegation and user-approved work."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
@@ -19,10 +19,11 @@ dependencies = ["PyYAML>=6.0"]
 
 [project.scripts]
 stabschef-mcp = "stabschef.mcp_server:main"
+stabschef-full-mcp = "stabschef.full_mcp:main"
 stabschef = "stabschef.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["stabschef*", "external*"]
 
 [tool.setuptools.package-data]
-stabschef = ["data/*.yaml"]
+stabschef = ["data/*.yaml", "data/*.yml"]
